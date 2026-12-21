@@ -202,9 +202,11 @@ def build_apply_script(
     parent_pid: int | None = None,
     version: str = "",
     preserved=PRESERVED,
+    restart: bool = True,
 ) -> str:
     preserved_list = ", ".join(_ps_quote(name) for name in preserved)
     pid = int(parent_pid) if parent_pid is not None else 0
+    restart_flag = "$true" if restart else "$false"
     return f"""$ErrorActionPreference = 'Stop'
 $parentPid = {pid}
 $installDir = {_ps_quote(install_dir)}
@@ -212,6 +214,7 @@ $stagingDir = {_ps_quote(staging_dir)}
 $exeName = {_ps_quote(exe_name)}
 $version = {_ps_quote(version)}
 $preserved = @({preserved_list})
+$restart = {restart_flag}
 $log = Join-Path $installDir 'update.log'
 function Write-UpdateLog([string]$message) {{
     try {{
@@ -242,10 +245,12 @@ try {{
 try {{
     Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 }} catch {{ }}
-try {{
-    Start-Process -FilePath (Join-Path $installDir $exeName) -WorkingDirectory $installDir
-}} catch {{
-    Write-UpdateLog ("Не удалось запустить приложение: " + $_.Exception.Message)
+if ($restart) {{
+    try {{
+        Start-Process -FilePath (Join-Path $installDir $exeName) -WorkingDirectory $installDir
+    }} catch {{
+        Write-UpdateLog ("Не удалось запустить приложение: " + $_.Exception.Message)
+    }}
 }}
 try {{
     Remove-Item -LiteralPath $PSScriptRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -261,10 +266,13 @@ def apply_update(
     version: str = "",
     spawn: bool = True,
     temp_root: str | Path | None = None,
+    restart: bool = True,
 ) -> Path:
     script_dir = Path(tempfile.mkdtemp(prefix="pricelens_update_", dir=temp_root))
     script_path = script_dir / "apply_update.ps1"
-    script = build_apply_script(staging_dir, install_dir, exe_name, parent_pid, version)
+    script = build_apply_script(
+        staging_dir, install_dir, exe_name, parent_pid, version, restart=restart
+    )
     script_path.write_text(script, encoding="utf-8-sig")
     if spawn:
         flags = 0

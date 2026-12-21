@@ -24,6 +24,31 @@ def tooltip_text(version: str, update_version: str | None = None) -> str:
     return base
 
 
+def about_text(version: str = __version__) -> str:
+    return (
+        f"PriceLens v{version}\n\n"
+        "Подсказка цен для Path of Exile 2.\n"
+        "Цены и курсы: poe.ninja.\n\n"
+        "https://github.com/dzaruman/PriceLens"
+    )
+
+
+def show_about(version: str = __version__) -> None:
+    try:
+        import ctypes
+
+        MB_ICONINFORMATION = 0x40
+        MB_TOPMOST = 0x40000
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            about_text(version),
+            f"О программе PriceLens v{version}",
+            MB_ICONINFORMATION | MB_TOPMOST,
+        )
+    except Exception:
+        pass
+
+
 class Tray:
     def __init__(
         self,
@@ -31,11 +56,13 @@ class Tray:
         on_quit,
         on_check_updates=None,
         on_apply_update=None,
+        on_about=None,
     ) -> None:
         self._icon_path = Path(icon_path)
         self._on_quit = on_quit
         self._on_check_updates = on_check_updates
         self._on_apply_update = on_apply_update
+        self._on_about = on_about
         self._icon = None
         self._thread = None
         self._update_version: str | None = None
@@ -56,6 +83,12 @@ class Tray:
     def _apply(self, icon=None, item=None) -> None:
         if self._on_apply_update is not None:
             self._on_apply_update()
+
+    def _about(self, icon=None, item=None) -> None:
+        if self._on_about is not None:
+            self._on_about()
+        else:
+            threading.Thread(target=show_about, daemon=True).start()
 
     def _apply_text(self, item=None) -> str:
         if self._busy:
@@ -99,6 +132,7 @@ class Tray:
             )
         if items:
             items.append(pystray.Menu.SEPARATOR)
+        items.append(pystray.MenuItem("О программе", self._about))
         items.append(pystray.MenuItem("Выход", self._quit))
         return pystray.Menu(*items)
 

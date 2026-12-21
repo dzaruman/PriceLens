@@ -576,6 +576,12 @@ def _load_dictionary(cache_dir: Path) -> Dictionary:
     return Dictionary.from_files(ru_names, cache_dir / "aliases.json")
 
 
+def plate_detail(league: str, version: str = __version__) -> str:
+    version_text = f"PriceLens v{version}"
+    league = str(league or "").strip()
+    return f"{league} · {version_text}" if league else version_text
+
+
 def update_tray_presentation(state: dict) -> dict:
     status = state.get("status", "idle")
     latest = state.get("latest")
@@ -712,7 +718,7 @@ def run(config_path: str = "config.json") -> None:
                         format_label(name, text),
                         anchor_now,
                         state["plate_cursor"],
-                        detail=plate["detail"],
+                        detail=plate_detail(plate["detail"]),
                         links=plate["links"],
                         icon=icon,
                     )

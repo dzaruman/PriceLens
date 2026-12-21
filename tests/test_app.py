@@ -11,6 +11,7 @@ from pricelens.app import (
     filter_lines_in_rect,
     hover_step,
     match_lines,
+    plate_detail,
     resolve_project_root,
     scan_frame,
     should_hide,
@@ -509,6 +510,12 @@ def test_choose_anchor_freezes_position_while_same_item_and_title_do_not_jump():
         (468, 72, 160, 26),
         (40, 72, 1000, 280),
     )
+
+
+def test_plate_detail_appends_version():
+    assert plate_detail("Conquerors of Wraeclast", "0.1.22") == "Conquerors of Wraeclast · PriceLens v0.1.22"
+    assert plate_detail("", "0.1.22") == "PriceLens v0.1.22"
+    assert plate_detail("  Standard  ", "1.2.3") == "Standard · PriceLens v1.2.3"
 
 
 def test_update_tray_presentation_states():

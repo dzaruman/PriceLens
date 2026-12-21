@@ -183,6 +183,62 @@ def test_build_apply_script_quotes_paths_and_preserves_user_data(tmp_path):
     assert "Get-Process -Id $parentPid" in script
     assert "Start-Process -FilePath (Join-Path $installDir $exeName)" in script
     assert "$version = '0.2.0'" in script
+    assert "$restart = $true" in script
+
+
+def test_build_apply_script_can_skip_restart(tmp_path):
+    script = up.build_apply_script(tmp_path / "staging", tmp_path / "install", restart=False)
+    assert "$restart = $false" in script
+
+
+def test_apply_script_replaces_app_files_and_preserves_user_data(tmp_path):
+    import subprocess
+
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "config.json").write_text('{"league": "Mine"}', encoding="utf-8")
+    (install / "cache").mkdir()
+    (install / "cache" / "prices.json").write_text("{}", encoding="utf-8")
+    (install / "overlay.log").write_text("log", encoding="utf-8")
+    (install / "PriceLens.exe").write_bytes(b"old")
+    (install / "_internal").mkdir()
+    (install / "_internal" / "old.bin").write_bytes(b"old")
+
+    staging = install / ".update"
+    staging.mkdir()
+    (staging / "PriceLens.exe").write_bytes(b"new")
+    (staging / "_internal").mkdir()
+    (staging / "_internal" / "new.bin").write_bytes(b"new")
+    (staging / "assets").mkdir()
+    (staging / "assets" / "app.png").write_bytes(b"png")
+    (staging / "config.json").write_text('{"league": "Wrong"}', encoding="utf-8")
+    (staging / "cache").mkdir()
+    (staging / "cache" / "prices.json").write_text('{"bad": true}', encoding="utf-8")
+
+    script_path = up.apply_update(
+        staging,
+        install,
+        version="0.1.22",
+        spawn=False,
+        temp_root=tmp_path,
+        restart=False,
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (install / "PriceLens.exe").read_bytes() == b"new"
+    assert (install / "_internal" / "new.bin").exists()
+    assert not (install / "_internal" / "old.bin").exists()
+    assert (install / "assets" / "app.png").exists()
+    assert (install / "config.json").read_text(encoding="utf-8") == '{"league": "Mine"}'
+    assert (install / "cache" / "prices.json").read_text(encoding="utf-8") == "{}"
+    assert (install / "overlay.log").exists()
+    assert not staging.exists()
+    assert "установлено" in (install / "update.log").read_text(encoding="utf-8-sig")
 
 
 def test_apply_update_writes_utf8_bom_script_without_spawning(tmp_path):

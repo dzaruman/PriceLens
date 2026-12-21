@@ -1,6 +1,6 @@
 from PIL import Image
 
-from pricelens.tray import Tray, _load_image, tooltip_text
+from pricelens.tray import Tray, _load_image, about_text, tooltip_text
 
 
 class FakeIcon:
@@ -77,6 +77,7 @@ def test_menu_has_update_and_check_actions(tmp_path):
         lambda: calls.append("quit"),
         on_check_updates=lambda: calls.append("check"),
         on_apply_update=lambda: calls.append("apply"),
+        on_about=lambda: calls.append("about"),
     )
     tray.set_update_state("0.2.0", "", busy=False)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
@@ -84,13 +85,21 @@ def test_menu_has_update_and_check_actions(tmp_path):
     assert texts[0] == "Обновить до v0.2.0 и перезапустить"
     assert items[0].visible and items[0].enabled
     assert "Проверить обновления" in texts
+    assert "О программе" in texts
     assert texts[-1] == "Выход"
     tray._apply()
     tray._check()
-    assert calls == ["apply", "check"]
+    tray._about()
+    assert calls == ["apply", "check", "about"]
 
     tray.set_update_state("0.2.0", "", busy=True)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
     assert items[0].text == "Обновление…"
     assert not items[0].enabled
     assert not items[1].enabled
+
+
+def test_about_text_contains_version_and_repo():
+    text = about_text("0.1.22")
+    assert "PriceLens v0.1.22" in text
+    assert "https://github.com/dzaruman/PriceLens" in text
