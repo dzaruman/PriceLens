@@ -277,10 +277,9 @@ def apply_update(
     if spawn:
         flags = 0
         if os.name == "nt":
-            flags = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
-                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            # DETACHED_PROCESS заставляет powershell -File сразу выйти, не выполнив скрипт.
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
             )
         subprocess.Popen(
             [

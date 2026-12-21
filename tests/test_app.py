@@ -249,6 +249,45 @@ def test_choose_title_candidate_prefers_centered_tooltip_over_stash_labels():
     assert choose_title_candidate(lines, d, 0.88) == ("mirror", (540, 220, 230, 26))
 
 
+def test_choose_title_candidate_accepts_tooltip_with_body_clipped_by_frame_edge():
+    d = Dictionary({"sovereign-alloy": "Державный сплав", "void-flux": "Пустотный расплав"})
+    lines = [
+        ("Державный сплав (1)", (499, 270, 214, 24)),
+        ("Пустотный расплав (1)", (485, 378, 230, 24)),
+        ("Державный сплав", (1186, 125, 222, 26)),
+        ("Удаляет случайное свойство и усиливает редкий предмет, наделяя", (801, 175, 685, 21)),
+        ("Оружие: (20-30)% усиление эффекта размещенньп", (967, 232, 533, 23)),
+        ("Доспехи: (24-30)% увеличение рунического б", (1021, 262, 479, 24)),
+        ("Бижутерия или пояс: повышение значений добавленны", (829, 293, 671, 22)),
+        ("чтобы использовать.", (1192, 363, 205, 17)),
+    ]
+    assert choose_title_candidate(lines, d, 0.88) is None
+    assert choose_title_candidate(lines, d, 0.88, frame_width=1500) == (
+        "sovereign-alloy",
+        (1186, 125, 222, 26),
+    )
+
+    class Frame:
+        width = 1500
+
+    found, _kept = scan_frame(Frame(), "ru", 1.25, d, 0.88, ocr_fn=lambda *_: lines)
+    assert found == ("sovereign-alloy", (1186, 125, 222, 26))
+
+
+def test_choose_title_candidate_ignores_left_clipped_tooltip_body():
+    d = Dictionary({"sovereign-alloy": "Державный сплав"})
+    lines = [
+        ("Державный сплав", (30, 125, 222, 26)),
+        ("...ное свойство и усиливает редкий предмет, наделяя", (0, 175, 320, 21)),
+        ("...ение эффекта размещенных предметов", (0, 232, 280, 23)),
+    ]
+    assert choose_title_candidate(lines, d, 0.88) is None
+    assert choose_title_candidate(lines, d, 0.88, frame_width=1500) == (
+        "sovereign-alloy",
+        (30, 125, 222, 26),
+    )
+
+
 def test_choose_title_candidate_ignores_stash_labels_without_tooltip():
     d = Dictionary({"mirror": "Зеркало Каландры", "hinekoras-lock": "Прядь Хинекоры"})
     lines = [

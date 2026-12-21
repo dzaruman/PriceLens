@@ -254,6 +254,42 @@ def test_apply_update_writes_utf8_bom_script_without_spawning(tmp_path):
     assert "PriceLens.exe" in raw.decode("utf-8-sig")
 
 
+def test_apply_update_spawned_helper_actually_applies_update(tmp_path):
+    import time
+
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "PriceLens.exe").write_bytes(b"old")
+    (install / "_internal").mkdir()
+    (install / "_internal" / "old.bin").write_bytes(b"old")
+    (install / "config.json").write_text('{"league": "Mine"}', encoding="utf-8")
+    staging = install / ".update"
+    staging.mkdir()
+    (staging / "PriceLens.exe").write_bytes(b"new")
+    (staging / "_internal").mkdir()
+    (staging / "_internal" / "new.bin").write_bytes(b"new")
+    (staging / "config.json").write_text('{"league": "Wrong"}', encoding="utf-8")
+
+    up.apply_update(
+        staging,
+        install,
+        version="0.2.0",
+        parent_pid=0,
+        temp_root=tmp_path,
+        restart=False,
+    )
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        if (install / "update.log").exists() and not (install / "_internal" / "old.bin").exists():
+            break
+        time.sleep(0.2)
+    assert (install / "PriceLens.exe").read_bytes() == b"new"
+    assert (install / "_internal" / "new.bin").exists()
+    assert not (install / "_internal" / "old.bin").exists()
+    assert (install / "config.json").read_text(encoding="utf-8") == '{"league": "Mine"}'
+    assert "установлено" in (install / "update.log").read_text(encoding="utf-8-sig")
+
+
 def _info():
     return up.UpdateInfo(
         version="0.2.0",

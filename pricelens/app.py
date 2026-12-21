@@ -327,10 +327,18 @@ def centered_body_lines(
     max_below: int = 250,
     min_width_ratio: float = 0.5,
     stop_y: float | None = None,
+    frame_width: int | None = None,
 ):
-    """Строки описания тултипа под заголовком: выровнены по центру и достаточно широкие."""
+    """Строки описания тултипа под заголовком: выровнены по центру и достаточно широкие.
+
+    Если тултип шире кадра вокруг курсора (например, в окне рунокузницы он показан
+    по центру экрана, а курсор далеко слева), правый край длинных строк описания
+    обрезается и их центр смещается влево. Такие строки, упёршиеся в край кадра и
+    всё ещё накрывающие центр заголовка, тоже засчитываем.
+    """
     ax, ay, w, h = title_bbox
     center = ax + w / 2.0
+    clip_tol = max(24, int(frame_width * 0.02)) if frame_width else 0
     count = 0
     for _text, (lx, ly, lw, lh) in lines or []:
         if ly <= ay + h - 2 or ly > ay + h + max_below:
@@ -339,7 +347,12 @@ def centered_body_lines(
             continue
         if lw < w * min_width_ratio:
             continue
-        if abs((lx + lw / 2.0) - center) <= tolerance and abs(lx - ax) >= 8:
+        aligned = abs((lx + lw / 2.0) - center) <= tolerance
+        clipped_at_edge = frame_width is not None and (
+            (lx + lw) >= frame_width - clip_tol or lx <= clip_tol
+        )
+        spans_center = lx <= center <= lx + lw
+        if (aligned or (clipped_at_edge and spans_center)) and abs(lx - ax) >= 8:
             count += 1
     return count
 
@@ -448,7 +461,7 @@ def filter_dim_lines(image, lines, min_brightness: int = 100):
     return out
 
 
-def choose_title_candidate(lines, dictionary, threshold: float = 0.88):
+def choose_title_candidate(lines, dictionary, threshold: float = 0.88, frame_width: int | None = None):
     """Выбрать заголовок настоящего тултипа, а не метку предмета в сетке/списке тайника.
 
     У тултипа под заголовком идёт плотный блок описания, выровненный по его центру;
@@ -467,7 +480,10 @@ def choose_title_candidate(lines, dictionary, threshold: float = 0.88):
     for score, item_id, bbox in candidates:
         if bbox not in body_cache:
             body_cache[bbox] = centered_body_lines(
-                bbox, lines, stop_y=next_title_top(bbox, candidates, lines=lines)
+                bbox,
+                lines,
+                stop_y=next_title_top(bbox, candidates, lines=lines),
+                frame_width=frame_width,
             )
         body = body_cache[bbox]
         if body < MIN_BODY_LINES:
@@ -490,15 +506,16 @@ def scan_frame(
 ):
     """OCR кадра основным масштабом; если совпадения нет — пробует резервные масштабы."""
     scale = float(scale or 1.0)
+    frame_width = getattr(frame, "width", None)
     lines = filter_dim_lines(frame, filter_lines_in_rect(ocr_fn(frame, language, scale), own_rect))
-    found = choose_title_candidate(lines, dictionary, threshold)
+    found = choose_title_candidate(lines, dictionary, threshold, frame_width=frame_width)
     if found:
         return found, lines
     for alt in FALLBACK_OCR_SCALES:
         if abs(alt - scale) < 1e-6:
             continue
         alt_lines = filter_dim_lines(frame, filter_lines_in_rect(ocr_fn(frame, language, alt), own_rect))
-        alt_found = choose_title_candidate(alt_lines, dictionary, threshold)
+        alt_found = choose_title_candidate(alt_lines, dictionary, threshold, frame_width=frame_width)
         if alt_found:
             return alt_found, alt_lines
     return None, lines
