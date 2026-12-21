@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Как оверлей считывает предмет — PriceLens</title>
+<style>
+  :root {
+    --bg: #120f0b;
+    --panel: #1b1610;
+    --panel2: #221c14;
+    --line: #3a2f20;
+    --gold: #c9a86a;
+    --cream: #f5e6c4;
+    --muted: #9b948a;
+    --green: #6fcf8a;
+    --red: #ff6b6b;
+    --blue: #5aa9ff;
+    --amber: #e0b56b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--cream); font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+  body { padding: 18px 20px 36px; }
+  header.top { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; }
+  .logo { font-family: Georgia, "Times New Roman", serif; color: var(--gold); font-size: 13px; letter-spacing: .14em; text-transform: uppercase; }
+  .logo span { color: var(--muted); }
+  h1 { font-family: Georgia, "Times New Roman", serif; font-weight: 600; font-size: 26px; margin: 4px 0 4px; color: var(--cream); }
+  .sub { margin: 0; color: var(--muted); font-size: 13px; }
+  .shots { display: flex; gap: 8px; flex-wrap: wrap; }
+  .shots button {
+    background: var(--panel); color: var(--muted); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; font-size: 12.5px; cursor: pointer; transition: all .15s;
+  }
+  .shots button:hover { color: var(--cream); border-color: var(--gold); }
+  .shots button.active { background: #2a2116; color: var(--gold); border-color: var(--gold); }
+  .steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .steps button {
+    display: flex; align-items: center; gap: 8px; background: transparent; border: 1px solid var(--line);
+    border-radius: 999px; padding: 6px 12px 6px 6px; color: var(--muted); font-size: 12.5px; cursor: pointer;
+  }
+  .steps button .n {
+    width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    background: var(--panel2); color: var(--gold); font-weight: 600; font-size: 12px; border: 1px solid var(--line);
+  }
+  .steps button.done .n { background: #2c3a25; color: var(--green); border-color: #3d5730; }
+  .steps button.active { color: var(--cream); border-color: var(--gold); background: #241c12; }
+  .steps button.active .n { background: var(--gold); color: #1a140c; border-color: var(--gold); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .figure { position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #000; line-height: 0; width: 100%; }
+  .figure img { width: 100%; height: auto; display: block; user-select: none; }
+  .under { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 14px; align-items: start; }
+  @media (max-width: 900px) { .under { grid-template-columns: 1fr; } }
+  #ov { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #ov rect, #ov line, #ov path { vector-effect: non-scaling-stroke; }
+  #ov text { paint-order: stroke; stroke: rgba(10,8,5,.85); stroke-width: 6px; stroke-linejoin: round; font-family: "Segoe UI", sans-serif; font-weight: 600; }
+  .tip {
+    position: absolute; pointer-events: none; display: none; max-width: 320px; z-index: 5;
+    background: rgba(18,15,11,.96); border: 1px solid var(--gold); border-radius: 8px; padding: 8px 10px;
+    font-size: 12px; line-height: 1.4; color: var(--cream); box-shadow: 0 6px 22px rgba(0,0,0,.6);
+  }
+  .tip .t { color: var(--gold); font-weight: 600; margin-bottom: 3px; }
+  .tip .m { color: var(--muted); }
+  .tip .k { color: var(--cream); }
+  .stepbar { display: flex; gap: 12px; align-items: center; margin-top: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stepbar button { background: var(--panel2); color: var(--cream); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+  .stepbar button:hover:not(:disabled) { border-color: var(--gold); color: var(--gold); }
+  .stepbar button:disabled { opacity: .35; cursor: default; }
+  .stepdesc { flex: 1; font-size: 12.5px; line-height: 1.5; color: #cfc6b6; }
+  .stepdesc b { color: var(--gold); font-weight: 600; }
+  .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .counts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .counts .c { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 6px; text-align: center; }
+  .counts .c .v { font-size: 20px; font-weight: 600; font-family: Georgia, serif; }
+  .counts .c .l { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .counts .c.raw .v { color: var(--amber); }
+  .counts .c.keep .v { color: var(--green); }
+  .counts .c.dim .v { color: var(--red); }
+  .counts .c.plate .v { color: var(--blue); }
+  .result h3 { margin: 0 0 8px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  .result .en { font-family: Georgia, serif; color: var(--gold); font-size: 17px; }
+  .result .ru { color: var(--cream); font-size: 14px; margin-top: 1px; }
+  .result .price { font-family: Georgia, serif; font-size: 24px; color: var(--cream); margin-top: 8px; }
+  .result .meta { color: var(--muted); font-size: 11.5px; margin-top: 8px; line-height: 1.5; word-break: break-word; }
+  .result .meta code { color: #d8c9a8; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .listhead { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .chips { display: flex; gap: 4px; }
+  .chips button { background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 6px; font-size: 10.5px; padding: 3px 7px; cursor: pointer; }
+  .chips button.on { color: var(--gold); border-color: var(--gold); }
+  .lines { max-height: 330px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #17130e; }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 5px 8px; border-bottom: 1px solid #241d14; font-size: 11.5px; cursor: default; }
+  .row:last-child { border-bottom: 0; }
+  .row:hover, .row.hl { background: #2a2116; }
+  .row .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #ddd2be; }
+  .row.dim .tx { color: #8a7d70; text-decoration: line-through; }
+  .row.plate .tx { color: #7d9cc4; }
+  .row.title .tx { color: var(--gold); font-weight: 600; }
+  .row .bd { font-size: 10px; padding: 2px 6px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+  .row .bd.keep { color: var(--green); border-color: #33502f; background: #172315; }
+  .row .bd.dim { color: var(--red); border-color: #5a2b2b; background: #2a1616; }
+  .row .bd.plate { color: var(--blue); border-color: #29486b; background: #141e2a; }
+  .row .bd.title { color: #1a140c; background: var(--gold); border-color: var(--gold); }
+  .row .sub2 { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; }
+  .foot { margin-top: 16px; color: #6f675c; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <div class="logo">Price<span>Lens</span></div>
+    <h1>Как оверлей считывает предмет</h1>
+    <p class="sub">Четыре реальных кадра 2560×1440: кадр вокруг курсора → OCR → фильтры → словарь → плашка</p>
+  </div>
+  <div class="shots" id="shots"></div>
+</header>
+
+<section class="steps" id="steps"></section>
+
+<main class="layout">
+  <section>
+    <div class="figure" id="figure">
+      <img id="shot-img" alt="Скриншот игры">
+      <svg id="ov" viewBox="0 0 2560 1440" preserveAspectRatio="none"></svg>
+      <div class="tip" id="tip"></div>
+    </div>
+    <div class="stepbar">
+      <button id="prev">← Назад</button>
+      <div class="stepdesc" id="stepdesc"></div>
+      <button id="next">Вперёд →</button>
+    </div>
+  </section>
+
+  <section class="under">
+    <aside class="side">
+      <div class="counts" id="counts"></div>
+      <div class="card legend" id="legend"></div>
+      <div class="listhead">Строки OCR <span class="chips" id="chips"></span></div>
+      <div class="lines" id="lines"></div>
+    </aside>
+    <div class="card result" id="result"></div>
+  </section>
+</main>
+
+<p class="foot">Координаты рамок — в пикселях исходного экрана 2560×1440. Наведите на строку в списке или на рамку на кадре.</p>
+
+<script>
+const SHOTS = /*__DATA__*/;
+
+const STEPS = [
+  { n: 1, name: "Захват кадра",
+    desc: "<b>Кадр вокруг курсора.</b> Оверлей ждёт, пока курсор постоит на месте (hover_settle_ms = 50 мс), и снимает область <b>1500×1000 px</b> с центром в курсоре (прижимается к границам монитора). Если плашка уже показана, её прямоугольник вырезается из OCR-строк." },
+  { n: 2, name: "OCR строк",
+    desc: "<b>Windows OCR</b> (язык ru, масштаб 1.25) читает все строки кадра: текст и рамку. Координаты переводятся в экранные с учётом смещения кадра. В кадр попадают и подписи тайника, и текст, просвечивающий сквозь полупрозрачный тултип." },
+  { n: 3, name: "Фильтры",
+    desc: "<b>Два фильтра.</b> Синие — строки собственной плашки оверлея (отбрасываются по её прямоугольнику). Красные — тусклые «призрачные» строки, видимые сквозь полупрозрачный тултип: 95-й перцентиль яркости &lt; 100 (у фоновых меток ≈ 69, у настоящего текста тултипа 116–254). Зелёные — оставшиеся строки." },
+  { n: 4, name: "Словарь",
+    desc: "<b>Поиск по словарю.</b> Каждая оставшаяся строка сравнивается с названиями предметов (difflib, порог 0.88). Кандидат считается заголовком тултипа, только если под ним есть ≥ 2 строки описания, выровненные по центру с ним, а строки-подзаголовки (тип предмета) не считаются чужими заголовками." },
+  { n: 5, name: "Результат",
+    desc: "<b>Итог.</b> Заголовок → item_id → английское и русское название и цена из снимка poe.ninja. Золотой пунктир — рамка тултипа (якорь плашки), красный крестик — курсор; сама плашка рисуется слева-снизу от курсора." }
+];
+
+let shotIdx = 0, step = 1, rowFilter = "all", selectedLine = -1;
+
+const $ = (id) => document.getElementById(id);
+const ov = $("ov");
+const tip = $("tip");
+
+function shot() { return SHOTS[shotIdx]; }
+
+function statusLabel(l) {
+  if (l.is_title) return "заголовок";
+  if (l.status === "dim") return "тусклая";
+  if (l.status === "plate") return "плашка";
+  return l.matches && l.matches.length ? "совпадение" : "строка";
+}
+
+function renderControls() {
+  const sh = $("shots");
+  sh.innerHTML = "";
+  SHOTS.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.textContent = s.label;
+    if (i === shotIdx) b.classList.add("active");
+    b.onclick = () => { shotIdx = i; selectedLine = -1; renderAll(); };
+    sh.appendChild(b);
+  });
+
+  const st = $("steps");
+  st.innerHTML = "";
+  STEPS.forEach(s => {
+    const b = document.createElement("button");
+    b.innerHTML = `<span class="n">${s.n}</span>${s.name}`;
+    if (s.n === step) b.classList.add("active");
+    if (s.n < step) b.classList.add("done");
+    b.onclick = () => { step = s.n; renderAll(); };
+    st.appendChild(b);
+  });
+  $("stepdesc").innerHTML = STEPS[step - 1].desc;
+  $("prev").disabled = step <= 1;
+  $("next").disabled = step >= 5;
+}
+
+function renderCounts() {
+  const s = shot(), c = s.counts;
+  $("counts").innerHTML = `
+    <div class="c raw"><div class="v">${c.raw}</div><div class="l">строк OCR</div></div>
+    <div class="c plate"><div class="v">${c.plate}</div><div class="l">плашка</div></div>
+    <div class="c dim"><div class="v">${c.dim}</div><div class="l">тусклые</div></div>
+    <div class="c keep"><div class="v">${c.kept}</div><div class="l">осталось</div></div>`;
+}
+
+function renderLegend() {
+  const items = [
+    ["rgba(224,181,107,.85)", step <= 2 ? "найдено OCR" : "строка тултипа"],
+    ["#6fcf8a", "прошла фильтры"],
+    ["#ff6b6b", "тусклая (сквозь тултип)"],
+    ["#5aa9ff", "своя плашка"],
+    ["#f5c451", "заголовок / кандидат"]
+  ];
+  $("legend").innerHTML = items.map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join("") +
+    `<span><i style="background:transparent;border:1px dashed #5ad1e6"></i>кадр 1500×1000</span>` +
+    `<span><i style="background:transparent;border:1px dashed #f5c451"></i>рамка тултипа</span>`;
+}
+
+function renderResult() {
+  const s = shot(), r = s.result;
+  if (!r) {
+    $("result").innerHTML = `<h3>Результат</h3><div class="meta">Предмет не распознан</div>`;
+    return;
+  }
+  const t = r.title_bbox, a = r.anchor;
+  $("result").innerHTML = `
+    <h3>Результат распознавания</h3>
+    <div class="en">${r.name_en}</div>
+    <div class="ru">${r.name_ru}</div>
+    <div class="price">≈ ${r.price}</div>
+    <div class="meta">
+      item_id: <code>${r.item_id}</code><br>
+      заголовок: x=${t[0]}, y=${t[1]}, ${t[2]}×${t[3]}<br>
+      рамка тултипа: x=${a[0]}, y=${a[1]}, ${a[2]}×${a[3]}<br>
+      курсор: (${s.cursor[0]}, ${s.cursor[1]}) · кадр: (${s.frame[0]}, ${s.frame[1]})
+    </div>`;
+}
+
+function renderLinesList() {
+  const s = shot();
+  const chips = $("chips");
+  const filters = [
+    ["all", "все"],
+    ["match", "совпадения"],
+    ["dropped", "отброшенные"]
+  ];
+  chips.innerHTML = "";
+  filters.forEach(([key, label]) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (rowFilter === key) b.classList.add("on");
+    b.onclick = () => { rowFilter = key; renderLinesList(); };
+    chips.appendChild(b);
+  });
+
+  let list = s.lines.slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  if (rowFilter === "match") list = list.filter(l => l.matches && l.matches.length);
+  if (rowFilter === "dropped") list = list.filter(l => l.status !== "kept");
+
+  const box = $("lines");
+  box.innerHTML = "";
+  list.forEach(l => {
+    const idx = s.lines.indexOf(l);
+    const div = document.createElement("div");
+    const cls = l.is_title ? "title" : l.status;
+    div.className = "row " + cls + (idx === selectedLine ? " hl" : "");
+    const badge = l.is_title ? `<span class="bd title">заголовок</span>` :
+      l.status === "dim" ? `<span class="bd dim">тусклая · ${l.bright}</span>` :
+      l.status === "plate" ? `<span class="bd plate">плашка</span>` :
+      l.matches && l.matches.length ? `<span class="bd keep">${l.matches[0][0]} · ${l.matches[0][1].toFixed(3)}</span>` :
+      `<span class="bd keep">строка</span>`;
+    div.innerHTML = `<span class="tx">${escapeHtml(l.text)}<span class="sub2">y=${l.y} · яркость ${l.bright}</span></span>${badge}`;
+    div.onmouseenter = () => { selectedLine = idx; highlight(); };
+    div.onmouseleave = () => { selectedLine = -1; highlight(); };
+    box.appendChild(div);
+  });
+}
+
+function escapeHtml(t) {
+  return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function renderOverlay() {
+  const s = shot();
+  ov.setAttribute("viewBox", `0 0 ${s.width} ${s.height}`);
+  ov.innerHTML = "";
+  const NS = "http://www.w3.org/2000/svg";
+  const add = (tag, attrs, text) => {
+    const el = document.createElementNS(NS, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    if (text !== undefined) el.textContent = text;
+    ov.appendChild(el);
+    return el;
+  };
+  const scale = s.width / 2560;
+  const fs = 22 * scale;
+  const sw = 2;
+
+  // 1. кадр
+  {
+    const [fx, fy, fw, fh] = s.frame;
+    if (step === 1) {
+      const mask = add("path", {
+        d: `M0 0 H${s.width} V${s.height} H0 Z M${fx} ${fy} H${fx + fw} V${fy + fh} H${fx} Z`,
+        fill: "rgba(0,0,0,.55)", "fill-rule": "evenodd"
+      });
+    }
+    add("rect", { x: fx, y: fy, width: fw, height: fh, fill: "none", stroke: "#5ad1e6", "stroke-width": step === 1 ? 3 : 1.5, "stroke-dasharray": "7 5", opacity: step === 1 ? 1 : 0.5 });
+    if (step === 1) add("text", { x: fx + 8, y: fy - 10, fill: "#5ad1e6", "font-size": fs }, `кадр ${fw}×${fh}`);
+  }
+
+  // own plate rect
+  if (s.own && step >= 1) {
+    const [px, py, pw, ph] = s.own;
+    add("rect", { x: px, y: py, width: pw, height: ph, fill: "none", stroke: "#5aa9ff", "stroke-width": sw, "stroke-dasharray": step >= 3 ? "6 4" : "0", opacity: step === 1 ? 0.5 : 0.9 });
+    if (step >= 3) add("text", { x: px + 6, y: py - 8, fill: "#5aa9ff", "font-size": fs }, "своя плашка");
+  }
+
+  // cursor crosshair
+  if (step === 1 || step === 5) {
+    const [cx, cy] = s.cursor;
+    add("line", { x1: cx - 18, y1: cy, x2: cx + 18, y2: cy, stroke: "#ff4d4d", "stroke-width": 2 });
+    add("line", { x1: cx, y1: cy - 18, x2: cx, y2: cy + 18, stroke: "#ff4d4d", "stroke-width": 2 });
+    add("circle", { cx, cy, r: 22, fill: "none", stroke: "#ff4d4d", "stroke-width": 1.5 });
+    if (step === 1) add("text", { x: cx + 26, y: cy - 14, fill: "#ff6b6b", "font-size": fs }, "курсор");
+  }
+
+  // OCR lines
+  const showLines = step >= 2;
+  if (showLines) {
+    s.lines.forEach((l, idx) => {
+      if (step === 2) {
+        add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill: "rgba(224,181,107,.10)", stroke: "rgba(224,181,107,.9)", "stroke-width": 1.5 });
+        return;
+      }
+      if (step === 3) {
+        let color, fill, dash = "0";
+        if (l.status === "plate") { color = "#5aa9ff"; fill = "rgba(90,169,255,.14)"; dash = "5 3"; }
+        else if (l.status === "dim") { color = "#ff6b6b"; fill = "rgba(255,107,107,.12)"; dash = "5 3"; }
+        else { color = "#6fcf8a"; fill = "rgba(111,207,138,.10)"; }
+        add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill, stroke: color, "stroke-width": 1.8, "stroke-dasharray": dash });
+        return;
+      }
+      // step 4/5
+      const isMatch = l.matches && l.matches.length;
+      if (l.status !== "kept") {
+        add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill: "none", stroke: l.status === "plate" ? "#5aa9ff" : "#ff6b6b", "stroke-width": 1, "stroke-dasharray": "4 4", opacity: step === 4 ? 0.55 : 0.3 });
+        return;
+      }
+      if (l.is_title) {
+        add("rect", { x: l.x - 4, y: l.y - 4, width: l.w + 8, height: l.h + 8, fill: "rgba(245,196,81,.16)", stroke: "#f5c451", "stroke-width": 3 });
+        const res = s.result;
+        add("text", { x: l.x, y: l.y - 12, fill: "#f5c451", "font-size": fs }, res ? `${res.item_id}` : "заголовок");
+        return;
+      }
+      if (isMatch) {
+        add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill: "rgba(245,196,81,.10)", stroke: "#f5c451", "stroke-width": 1.8 });
+        add("text", { x: l.x, y: l.y - 6, fill: "#f5c451", "font-size": fs * 0.85 }, `${l.matches[0][0]} ${l.matches[0][1].toFixed(3)}`);
+        return;
+      }
+      add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill: "none", stroke: "rgba(111,207,138,.55)", "stroke-width": 1, opacity: step === 4 ? 0.6 : 0.35 });
+    });
+  }
+
+  // anchor
+  if (step === 5 && s.result) {
+    const [ax, ay, aw, ah] = s.result.anchor;
+    add("rect", { x: ax, y: ay, width: aw, height: ah, fill: "none", stroke: "#f5c451", "stroke-width": 2.5, "stroke-dasharray": "10 6" });
+    add("text", { x: ax + 6, y: ay + ah + fs + 2, fill: "#f5c451", "font-size": fs }, "рамка тултипа (якорь плашки)");
+  }
+
+  // selected highlight
+  if (selectedLine >= 0 && showLines) {
+    const l = s.lines[selectedLine];
+    if (l) add("rect", { x: l.x - 5, y: l.y - 5, width: l.w + 10, height: l.h + 10, fill: "rgba(255,255,255,.08)", stroke: "#ffffff", "stroke-width": 2 });
+  }
+
+  // hover targets for lines (transparent)
+  if (showLines) {
+    s.lines.forEach((l, idx) => {
+      const el = add("rect", { x: l.x, y: l.y, width: l.w, height: l.h, fill: "transparent", style: "cursor:help" });
+      el.addEventListener("mousemove", (ev) => showTip(ev, l));
+      el.addEventListener("mouseleave", () => { tip.style.display = "none"; if (selectedLine >= 0) { selectedLine = -1; highlight(); } });
+    });
+  }
+  ov.dataset.step = step;
+}
+
+function highlight() {
+  renderLinesList();
+  renderOverlay();
+}
+
+function showTip(ev, l) {
+  const fig = $("figure").getBoundingClientRect();
+  tip.style.display = "block";
+  const st = statusLabel(l);
+  const matches = (l.matches || []).map(([i, s]) => `<div class="m">словарь: <span class="k">${i}</span> · ${s.toFixed(3)}</div>`).join("");
+  tip.innerHTML = `<div class="t">${escapeHtml(l.text)}</div>
+    <div class="m">x=${l.x}, y=${l.y}, ${l.w}×${l.h} · яркость ${l.bright}</div>
+    <div class="m">статус: <span class="k">${st}</span></div>${matches}`;
+  const x = ev.clientX - fig.left + 14;
+  const y = ev.clientY - fig.top + 14;
+  tip.style.left = Math.min(x, fig.width - 330) + "px";
+  tip.style.top = Math.min(y, fig.height - 100) + "px";
+}
+
+function renderAll() {
+  const s = shot();
+  $("shot-img").src = s.image;
+  renderControls();
+  renderCounts();
+  renderLegend();
+  renderResult();
+  renderLinesList();
+  renderOverlay();
+  tip.style.display = "none";
+}
+
+$("prev").onclick = () => { if (step > 1) { step--; renderAll(); } };
+$("next").onclick = () => { if (step < 5) { step++; renderAll(); } };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") $("prev").click();
+  if (e.key === "ArrowRight") $("next").click();
+});
+
+renderAll();
+</script>
+</body>
+</html>

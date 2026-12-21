@@ -1,0 +1,798 @@
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PIL import Image
+
+from pricelens.config import load_config
+from pricelens.dictionary import Dictionary
+from pricelens.ninja_client import get_prices
+from pricelens.overlay import PriceOverlay, format_label, format_title
+from pricelens.prices import format_price, price_links
+from pricelens.recognizer import ocr_lines
+from pricelens.screen import (
+    capture_around_cursor,
+    cursor_pos,
+    enable_dpi_awareness,
+    is_game_foreground,
+)
+from pricelens.tray import Tray
+from pricelens.updater import DEFAULT_REPO, UpdateManager, resolve_update_token
+from pricelens.version import __version__
+
+_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_project_root(frozen: bool, exe_dir: Path, source_root: Path) -> Path:
+    if not frozen:
+        return source_root
+    for candidate in (exe_dir, exe_dir.parent, exe_dir.parent.parent):
+        if (candidate / "config.json").exists() or (candidate / "cache").exists():
+            return candidate
+    return exe_dir
+
+
+PROJECT_ROOT = resolve_project_root(
+    bool(getattr(sys, "frozen", False)),
+    Path(sys.executable).resolve().parent,
+    _SOURCE_ROOT,
+)
+
+
+def _empty_snapshot(league: str = "") -> dict:
+    return {
+        "league": league,
+        "fetched_at": 0.0,
+        "rates": {"chaos_per_div": 0.0, "exalted_per_div": 0.0},
+        "items": {},
+    }
+
+
+class PriceEngine:
+    def __init__(self, config: dict, cache_dir: Path) -> None:
+        self.config = config or {}
+        self.cache_dir = Path(cache_dir)
+        self.league = self.config.get("league", "")
+        self.refresh_minutes = self.config.get("refresh_minutes", 10)
+        self.snapshot: dict = _empty_snapshot(self.league)
+        self.dictionary: Dictionary | None = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._refresh()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _refresh(self) -> None:
+        try:
+            snapshot = get_prices(self.league, self.cache_dir, refresh_minutes=self.refresh_minutes)
+        except Exception:
+            snapshot = None
+        if not isinstance(snapshot, dict):
+            return
+        with self._lock:
+            self.snapshot = snapshot
+
+    def _loop(self) -> None:
+        interval = max(0.0, float(self.refresh_minutes or 0) * 60.0)
+        while not self._stop.wait(interval):
+            self._refresh()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def in_snapshot(self, item_id: str | None) -> bool:
+        if not item_id:
+            return False
+        with self._lock:
+            snapshot = self.snapshot
+        items = snapshot.get("items") if isinstance(snapshot, dict) else None
+        return isinstance(items, dict) and item_id in items
+
+    def _price_components(self, item_id: str | None):
+        if not item_id:
+            return None
+        with self._lock:
+            snapshot = self.snapshot
+        items = snapshot.get("items") if isinstance(snapshot, dict) else None
+        if not isinstance(items, dict):
+            return None
+        item = items.get(item_id)
+        if not isinstance(item, dict):
+            return None
+        try:
+            price_div = float(item.get("price_div") or 0)
+        except (TypeError, ValueError):
+            return None
+        if price_div <= 0:
+            return None
+        rates = snapshot.get("rates") if isinstance(snapshot.get("rates"), dict) else {}
+        try:
+            chaos_per_div = float(rates.get("chaos_per_div") or 0)
+            exalted_per_div = float(rates.get("exalted_per_div") or 0)
+        except (TypeError, ValueError):
+            return None
+        if chaos_per_div <= 0 or exalted_per_div <= 0:
+            return None
+        return price_div, chaos_per_div, exalted_per_div
+
+    def price_text(self, item_id: str | None) -> str | None:
+        parts = self._price_components(item_id)
+        if parts is None:
+            return None
+        return format_price(*parts)
+
+    def price_currency(self, item_id: str | None) -> str | None:
+        parts = self._price_components(item_id)
+        if parts is None:
+            return None
+        price_div, chaos_per_div, _exalted_per_div = parts
+        if round(price_div, 4) >= 1.0:
+            return "divine"
+        if round(price_div * chaos_per_div, 4) >= 1.0:
+            return "chaos"
+        return "exalted"
+
+    def plate_text(self, item_id: str | None) -> str | None:
+        """Цена для плашки; «Цена не найдена» для известного словарю предмета без цены в снимке."""
+        price = self.price_text(item_id)
+        if price:
+            return price
+        known = item_id is not None and (
+            self.in_snapshot(item_id)
+            or (self.dictionary is not None and item_id in getattr(self.dictionary, "names", {}))
+        )
+        return "Цена не найдена" if known else None
+
+    def plate_data(self) -> dict:
+        with self._lock:
+            snapshot = self.snapshot if isinstance(self.snapshot, dict) else {}
+        rates = snapshot.get("rates") if isinstance(snapshot.get("rates"), dict) else {}
+        league = snapshot.get("league") or self.league or ""
+        detail = league
+        return {
+            "detail": detail,
+            "links": price_links(rates.get("chaos_per_div"), rates.get("exalted_per_div")),
+        }
+
+    def name_en(self, item_id: str | None) -> str | None:
+        if not item_id:
+            return None
+        with self._lock:
+            snapshot = self.snapshot
+        items = snapshot.get("items") if isinstance(snapshot, dict) else None
+        if isinstance(items, dict):
+            item = items.get(item_id)
+            if isinstance(item, dict) and item.get("name_en"):
+                return item.get("name_en")
+        if self.dictionary is not None:
+            return self.dictionary.name_en(item_id)
+        return None
+
+    def name_ru(self, item_id: str | None) -> str | None:
+        if not item_id:
+            return None
+        if self.dictionary is not None:
+            name = self.dictionary.name_ru(item_id)
+            if name:
+                return name
+        with self._lock:
+            snapshot = self.snapshot
+        items = snapshot.get("items") if isinstance(snapshot, dict) else None
+        if isinstance(items, dict):
+            item = items.get(item_id)
+            if isinstance(item, dict):
+                name_en = item.get("name_en")
+                if name_en:
+                    return name_en
+        return None
+
+
+def should_recognize(last_rect, last_time_ms, rect, now_ms, recheck_ms) -> bool:
+    return rect != last_rect or (now_ms - last_time_ms) >= recheck_ms
+
+
+def should_hide(shown: bool, last_seen_ms: float, now_ms: float, absence_ms: float) -> bool:
+    return bool(shown) and (now_ms - last_seen_ms) >= absence_ms
+
+
+MOVE_EPS = 6
+MIN_BODY_LINES = 2
+RESCAN_DISTANCE = 12
+MAX_RETRIES_AT_SPOT = 8
+FAST_POLL_MS = 60
+FALLBACK_OCR_SCALES = (1.0, 1.25)
+
+
+def manhattan(a, b) -> int:
+    return abs(int(a[0]) - int(b[0])) + abs(int(a[1]) - int(b[1]))
+
+
+def cursor_moved(prev_pos, cursor, move_eps: int = MOVE_EPS) -> bool:
+    return prev_pos is None or manhattan(prev_pos, cursor) > move_eps
+
+
+def should_hide_on_move(shown: bool, cursor, shown_pos, hide_distance: int = 24) -> bool:
+    return bool(shown) and shown_pos is not None and manhattan(cursor, shown_pos) > hide_distance
+
+
+def can_scan_again(
+    same_spot: bool,
+    shown: bool,
+    attempts: int,
+    since_last_ms: float,
+    retry_ms: float,
+    max_retries: int = MAX_RETRIES_AT_SPOT,
+) -> bool:
+    if not same_spot:
+        return True
+    return (not shown) and attempts < max_retries and since_last_ms >= retry_ms
+
+
+def reset_show_state(state: dict) -> None:
+    state["shown"] = False
+    state["last_seen"] = 0.0
+    state["title"] = None
+    state["anchor"] = None
+    state["item_id"] = None
+    state["plate_cursor"] = None
+    state["shown_pos"] = None
+    state["plate"] = None
+
+
+def hover_step(
+    state: dict,
+    cursor,
+    now_ms: float,
+    settle_ms: float = 100.0,
+    hide_distance: int = 24,
+    retry_ms: float = 250.0,
+    max_retries: int = MAX_RETRIES_AT_SPOT,
+) -> tuple[str, bool]:
+    """Шаг логики наведения. Возвращает (action, fast).
+
+    action: "move" — курсор движется, не сканировать; "hide" — скрыть плашку и не сканировать;
+    "wait" — курсор только остановился, ждём settle; "skip" — скан ещё рано или лимит попыток;
+    "scan" — можно захватывать кадр и делать OCR.
+    """
+    prev = state.get("cursor")
+    if prev is None or manhattan(prev, cursor) > MOVE_EPS:
+        state["cursor"] = cursor
+        state["still_since"] = now_ms
+        hide = should_hide_on_move(state.get("shown", False), cursor, state.get("shown_pos"), hide_distance)
+        if hide:
+            reset_show_state(state)
+        if state.get("scanned_pos") is not None and manhattan(cursor, state["scanned_pos"]) > RESCAN_DISTANCE:
+            state["attempts"] = 0
+        return ("hide" if hide else "move"), True
+    if now_ms - state.get("still_since", 0.0) < settle_ms:
+        return "wait", True
+    same_spot = (
+        state.get("scanned_pos") is not None
+        and manhattan(cursor, state["scanned_pos"]) <= RESCAN_DISTANCE
+    )
+    since_last = now_ms - state.get("last_scan_at", 0.0)
+    if not can_scan_again(
+        same_spot,
+        state.get("shown", False),
+        state.get("attempts", 0),
+        since_last,
+        retry_ms,
+        max_retries,
+    ):
+        pending = state.get("shown", False) or (
+            same_spot and state.get("attempts", 0) < max_retries and since_last >= retry_ms
+        )
+        return "skip", pending
+    state["scanned_pos"] = cursor
+    state["last_scan_at"] = now_ms
+    state["attempts"] = state.get("attempts", 0) + 1
+    return "scan", True
+
+
+def _candidates(lines, dictionary, threshold: float):
+    out = []
+    for text, bbox in lines or []:
+        try:
+            matches = dictionary.lookup(text, threshold)
+        except Exception:
+            matches = []
+        for item_id, score in matches or []:
+            out.append((score, item_id, bbox))
+    return out
+
+
+def match_lines(lines, dictionary, threshold: float = 0.82):
+    best = None
+    for score, item_id, bbox in _candidates(lines, dictionary, threshold):
+        if best is None or score > best[0]:
+            best = (score, item_id, bbox)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def word_count(text: str) -> int:
+    return len([part for part in (text or "").replace("\u2014", " ").replace("-", " ").split() if any(ch.isalnum() for ch in part)])
+
+
+def centered_body_lines(
+    title_bbox,
+    lines,
+    tolerance: int = 12,
+    max_below: int = 250,
+    min_width_ratio: float = 0.5,
+    stop_y: float | None = None,
+):
+    """Строки описания тултипа под заголовком: выровнены по центру и достаточно широкие."""
+    ax, ay, w, h = title_bbox
+    center = ax + w / 2.0
+    count = 0
+    for _text, (lx, ly, lw, lh) in lines or []:
+        if ly <= ay + h - 2 or ly > ay + h + max_below:
+            continue
+        if stop_y is not None and ly >= stop_y:
+            continue
+        if lw < w * min_width_ratio:
+            continue
+        if abs((lx + lw / 2.0) - center) <= tolerance and abs(lx - ax) >= 8:
+            count += 1
+    return count
+
+
+def is_subtitle_line(bbox, lines, tolerance: int = 12) -> bool:
+    """Похожа ли строка на подзаголовок тултипа (тип предмета), а не на отдельный предмет.
+
+    В тултипе эссенций под названием («Жидкая зависть») идёт строка типа («Сущность Бездны»),
+    которая сама есть в словаре. Она уже и ниже названия, отделена от него небольшим
+    промежутком и выровнена по центру — по этим признакам её не считаем чужой меткой.
+    """
+    cx, cy, cw, ch = bbox
+    center = cx + cw / 2.0
+    for _text, (lx, ly, lw, lh) in lines or []:
+        if lh <= ch:
+            continue
+        if ly + lh > cy + 4:
+            continue
+        if cy - (ly + lh) > max(8, int(lh * 0.9)):
+            continue
+        if abs((lx + lw / 2.0) - center) <= tolerance:
+            return True
+    return False
+
+
+def next_title_top(title_bbox, candidates, tolerance: int = 12, lines=None):
+    """Верх ближайшей строки-названия другого предмета под заголовком, выровненной с ним по центру.
+
+    В длинном списке метка строки над тултипом выровнена по центру с заголовком тултипа,
+    и строки описания тултипа иначе засчитываются ей как собственное описание.
+    """
+    ax, ay, w, h = title_bbox
+    center = ax + w / 2.0
+    limit = ay + h - 2
+    blocker = None
+    for _score, _item_id, bbox in candidates or []:
+        bx, by, bw, bh = bbox
+        if by <= limit or bbox == title_bbox:
+            continue
+        if abs((bx + bw / 2.0) - center) > tolerance:
+            continue
+        if is_subtitle_line(bbox, lines, tolerance):
+            continue
+        if blocker is None or by < blocker:
+            blocker = by
+    return blocker
+
+
+def filter_lines_in_rect(lines, rect):
+    """Убрать из OCR-строк нашу плашку (она рисуется поверх игры и может попасть в кадр)."""
+    if not rect:
+        return list(lines or [])
+    rx, ry, rw, rh = rect
+    out = []
+    for text, bbox in lines or []:
+        x, y, w, h = bbox
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if rx <= cx <= rx + rw and ry <= cy <= ry + rh:
+            continue
+        out.append((text, bbox))
+    return out
+
+
+def filter_dim_lines(image, lines, min_brightness: int = 100):
+    """Убрать строки тусклого текста, видимого сквозь полупрозрачный тултип.
+
+    Тултип PoE 2 полупрозрачный: метки предметов тайника под ним просвечивают и попадают в OCR
+    (например, «Сущность Бездны» под заголовком «Разбавленная жидкая вина»). Их текст сильно
+    затемнён альфой: 95-й перцентиль яркости ~69, у настоящего текста тултипа 116–254.
+    """
+    if image is None or not hasattr(image, "crop"):
+        return list(lines or [])
+    try:
+        gray = image.convert("L")
+    except Exception:
+        return list(lines or [])
+    out = []
+    for item in lines or []:
+        try:
+            _text, bbox = item
+            x, y, w, h = bbox
+            x0 = max(0, int(x))
+            y0 = max(0, int(y))
+            x1 = min(gray.width, int(x + w))
+            y1 = min(gray.height, int(y + h))
+            if x1 <= x0 or y1 <= y0:
+                out.append(item)
+                continue
+            hist = gray.crop((x0, y0, x1, y1)).histogram()
+            total = sum(hist)
+            if total <= 0:
+                out.append(item)
+                continue
+            need = total * 0.05
+            acc = 0
+            level = 0
+            for value in range(255, -1, -1):
+                acc += hist[value]
+                if acc >= need:
+                    level = value
+                    break
+            if level >= min_brightness:
+                out.append(item)
+        except Exception:
+            out.append(item)
+    return out
+
+
+def choose_title_candidate(lines, dictionary, threshold: float = 0.88):
+    """Выбрать заголовок настоящего тултипа, а не метку предмета в сетке/списке тайника.
+
+    У тултипа под заголовком идёт плотный блок описания, выровненный по его центру;
+    метки предметов такого блока не имеют, поэтому кадр без тултипа не даёт ложной цены.
+    Строки под ближайшей выровненной меткой другого предмета не считаются описанием:
+    иначе в длинном списке метка над тултипом перехватывает его строки описания.
+    """
+    candidates = _candidates(lines, dictionary, threshold)
+    texts = {}
+    for text, bbox in lines or []:
+        texts.setdefault(bbox, text)
+    body_cache = {}
+
+    best = None
+    best_key = None
+    for score, item_id, bbox in candidates:
+        if bbox not in body_cache:
+            body_cache[bbox] = centered_body_lines(
+                bbox, lines, stop_y=next_title_top(bbox, candidates, lines=lines)
+            )
+        body = body_cache[bbox]
+        if body < MIN_BODY_LINES:
+            continue
+        key = (body, score, word_count(texts.get(bbox, "")), bbox[3])
+        if best_key is None or key > best_key:
+            best_key = key
+            best = (item_id, bbox)
+    return best
+
+
+def scan_frame(
+    frame,
+    language: str,
+    scale: float,
+    dictionary,
+    threshold: float,
+    ocr_fn=ocr_lines,
+    own_rect=None,
+):
+    """OCR кадра основным масштабом; если совпадения нет — пробует резервные масштабы."""
+    scale = float(scale or 1.0)
+    lines = filter_dim_lines(frame, filter_lines_in_rect(ocr_fn(frame, language, scale), own_rect))
+    found = choose_title_candidate(lines, dictionary, threshold)
+    if found:
+        return found, lines
+    for alt in FALLBACK_OCR_SCALES:
+        if abs(alt - scale) < 1e-6:
+            continue
+        alt_lines = filter_dim_lines(frame, filter_lines_in_rect(ocr_fn(frame, language, alt), own_rect))
+        alt_found = choose_title_candidate(alt_lines, dictionary, threshold)
+        if alt_found:
+            return alt_found, alt_lines
+    return None, lines
+
+
+def tooltip_bbox(title_bbox, lines, max_below: int = 250, pad_x: int = 400):
+    tx, ty, tw, th = title_bbox
+    x0, y0, x1, y1 = tx, ty, tx + tw, ty + th
+    for _text, (x, y, w, h) in lines or []:
+        if ty - 20 <= y <= ty + max_below and (x + w) >= tx - pad_x and x <= tx + tw + pad_x:
+            x0 = min(x0, x)
+            y0 = min(y0, y)
+            x1 = max(x1, x + w)
+            y1 = max(y1, y + h)
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def choose_anchor(
+    shown: bool,
+    current_item,
+    current_title,
+    current_anchor,
+    item_id,
+    new_title,
+    new_anchor,
+    tolerance: int = 20,
+):
+    if (
+        not shown
+        or current_item != item_id
+        or current_anchor is None
+        or current_title is None
+        or abs(new_title[0] - current_title[0]) > tolerance
+        or abs(new_title[1] - current_title[1]) > tolerance
+    ):
+        return new_title, new_anchor
+    return current_title, current_anchor
+
+
+def _save_image(image, path: Path) -> None:
+    if hasattr(image, "save"):
+        image.save(path)
+    else:
+        Image.fromarray(image).save(path)
+
+
+def save_debug(frame_bgr, rect, title_crop, item_id, text, debug_dir: Path) -> None:
+    debug_dir = Path(debug_dir)
+    try:
+        debug_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    ms = int(time.time() * 1000)
+    if frame_bgr is not None:
+        try:
+            _save_image(frame_bgr, debug_dir / f"frame_{ms}.png")
+        except Exception:
+            pass
+    if title_crop is not None:
+        try:
+            _save_image(title_crop, debug_dir / f"title_{ms}.png")
+        except Exception:
+            pass
+
+
+def _load_dictionary(cache_dir: Path) -> Dictionary:
+    ru_names = cache_dir / "ru_names.json"
+    if not ru_names.exists():
+        print(
+            f"Предупреждение: словарь {ru_names} не найден — названия предметов не будут переводиться. "
+            "Запустите: python tools/build_dictionary.py",
+            file=sys.stderr,
+        )
+        return Dictionary({})
+    return Dictionary.from_files(ru_names, cache_dir / "aliases.json")
+
+
+def update_tray_presentation(state: dict) -> dict:
+    status = state.get("status", "idle")
+    latest = state.get("latest")
+    version = getattr(latest, "version", None) if latest is not None else None
+    error = str(state.get("error") or "").strip()
+    if status == "checking":
+        return {"version": version, "status_text": "Проверяю обновления…", "busy": True}
+    if status == "available":
+        return {"version": version, "status_text": "", "busy": False}
+    if status == "downloading":
+        return {"version": version, "status_text": f"Скачивание обновления v{version}…", "busy": True}
+    if status == "applying":
+        return {"version": version, "status_text": "Установка обновления…", "busy": True}
+    if status == "error":
+        text = f"Ошибка обновления: {error}" if error else "Ошибка обновления"
+        if len(text) > 90:
+            text = text[:89] + "…"
+        return {"version": version, "status_text": text, "busy": False}
+    return {"version": None, "status_text": "", "busy": False}
+
+
+def run(config_path: str = "config.json") -> None:
+    print(f"PriceLens v{__version__}", file=sys.stderr)
+    enable_dpi_awareness()
+    cfg = load_config(PROJECT_ROOT / config_path)
+    cache_dir = PROJECT_ROOT / "cache"
+
+    engine = PriceEngine(cfg, cache_dir)
+    engine.start()
+    dictionary = _load_dictionary(cache_dir)
+    engine.dictionary = dictionary
+
+    overlay = PriceOverlay(tuple(cfg["overlay_offset"]))
+    game_title = cfg.get("game_title", "Path of Exile 2")
+    idle_poll_ms = cfg.get("idle_poll_ms", 450)
+    quit_event = threading.Event()
+
+    hover_settle_ms = float(cfg.get("hover_settle_ms", 100))
+    hide_distance = int(cfg.get("hide_distance", 24))
+    retry_ms = float(cfg.get("retry_ms", 250))
+    fast_poll_ms = max(30, min(int(cfg.get("poll_ms", 150)), FAST_POLL_MS))
+
+    state = {
+        "shown": False,
+        "last_seen": 0.0,
+        "cursor": None,
+        "still_since": 0.0,
+        "scanned_pos": None,
+        "last_scan_at": 0.0,
+        "attempts": 0,
+        "shown_pos": None,
+        "title": None,
+        "anchor": None,
+        "item_id": None,
+        "plate_cursor": None,
+        "plate": None,
+    }
+
+    def reset_show() -> None:
+        reset_show_state(state)
+
+    def tick() -> None:
+        if quit_event.is_set():
+            print("Остановка по команде из трея", file=sys.stderr)
+            overlay.stop()
+            return
+        found = None
+        item_id = None
+        text = None
+        name = None
+        fast = False
+        try:
+            now = time.monotonic() * 1000.0
+            if not is_game_foreground(game_title):
+                if state["shown"]:
+                    overlay.hide()
+                reset_show()
+                state["cursor"] = None
+                state["scanned_pos"] = None
+                state["attempts"] = 0
+                return
+            cursor = cursor_pos()
+            action, fast = hover_step(state, cursor, now, hover_settle_ms, hide_distance, retry_ms)
+            if action == "hide":
+                overlay.hide()
+                return
+            if action != "scan":
+                return
+            frame, (left, top) = capture_around_cursor(cursor, tuple(cfg["capture_size"]))
+            own_rect = None
+            if state["shown"] and state["plate"] is not None:
+                own_rect = (
+                    state["plate"][0] - left,
+                    state["plate"][1] - top,
+                    state["plate"][2],
+                    state["plate"][3],
+                )
+            found, lines = scan_frame(
+                frame,
+                cfg["ocr_language"],
+                cfg.get("ocr_scale", 1.25),
+                dictionary,
+                cfg["fuzzy_threshold"],
+                own_rect=own_rect,
+            )
+            if found:
+                item_id = found[0]
+                text = engine.plate_text(item_id)
+                name = format_title(engine.name_en(item_id), engine.name_ru(item_id))
+                if text and name:
+                    state["attempts"] = 0
+                    bbox = tooltip_bbox(found[1], lines)
+                    new_anchor = (bbox[0] + left, bbox[1] + top, bbox[2], bbox[3])
+                    new_title = (found[1][0] + left, found[1][1] + top, found[1][2], found[1][3])
+                    title_now, anchor_now = choose_anchor(
+                        state["shown"],
+                        state["item_id"],
+                        state["title"],
+                        state["anchor"],
+                        item_id,
+                        new_title,
+                        new_anchor,
+                    )
+                    if not state["shown"] or state["item_id"] != item_id:
+                        state["plate_cursor"] = cursor
+                        state["shown_pos"] = cursor
+                    state["title"] = title_now
+                    state["anchor"] = anchor_now
+                    state["item_id"] = item_id
+                    plate = engine.plate_data()
+                    currency = engine.price_currency(item_id)
+                    icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
+                    overlay.show(
+                        format_label(name, text),
+                        anchor_now,
+                        state["plate_cursor"],
+                        detail=plate["detail"],
+                        links=plate["links"],
+                        icon=icon,
+                    )
+                    state["shown"] = True
+                    state["last_seen"] = now
+                    state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
+            if not (found and text and name):
+                if should_hide(state["shown"], state["last_seen"], now, cfg["tooltip_absence_ms"]):
+                    overlay.hide()
+                    reset_show()
+            if cfg.get("debug"):
+                title_crop = None
+                if found:
+                    x, y, w, h = found[1]
+                    title_crop = frame.crop((max(0, x - 4), max(0, y - 4), x + w + 4, y + h + 4))
+                save_debug(frame, found[1] if found else None, title_crop, item_id, text, PROJECT_ROOT / "debug")
+        except Exception as exc:
+            print(f"Ошибка в цикле оверлея: {exc}", file=sys.stderr)
+        finally:
+            if quit_event.is_set():
+                overlay.stop()
+            else:
+                tick_budget = max(0.0, float(cfg.get("poll_ms", 150)) - (time.monotonic() * 1000.0 - now))
+                base_delay = fast_poll_ms if (fast or state["shown"] or cfg.get("debug")) else idle_poll_ms
+                delay = max(10, int(min(base_delay, tick_budget)))
+                overlay.root.after(delay, tick)
+
+    updates_enabled = bool(getattr(sys, "frozen", False)) and bool(cfg.get("update_enabled", True))
+    updater = None
+    tray = None
+    logged_update = {"version": None, "error": None}
+
+    def on_update_state(update_state: dict) -> None:
+        if tray is not None:
+            tray.set_update_state(**update_tray_presentation(update_state))
+        status = update_state.get("status")
+        latest = update_state.get("latest")
+        version = getattr(latest, "version", None) if latest is not None else None
+        if status == "available" and version and version != logged_update["version"]:
+            logged_update["version"] = version
+            print(f"Доступно обновление PriceLens v{version}", file=sys.stderr)
+        if status == "error":
+            error = str(update_state.get("error") or "")
+            if error and error != logged_update["error"]:
+                logged_update["error"] = error
+                print(f"Не удалось установить обновление: {error}", file=sys.stderr)
+
+    def request_check() -> None:
+        if updater is not None:
+            updater.check_async()
+
+    def request_update() -> None:
+        if updater is not None:
+            updater.apply_async(quit_event.set)
+
+    tray = Tray(
+        PROJECT_ROOT / "assets" / "app.png",
+        quit_event.set,
+        on_check_updates=request_check if updates_enabled else None,
+        on_apply_update=request_update if updates_enabled else None,
+    )
+    if not tray.start():
+        print("Трей-иконка недоступна", file=sys.stderr)
+    if updates_enabled:
+        updater = UpdateManager(
+            current_version=__version__,
+            repo=cfg.get("update_repo") or DEFAULT_REPO,
+            app_dir=Path(sys.executable).resolve().parent,
+            exe_name=Path(sys.executable).name,
+            token=resolve_update_token(cfg),
+            check_interval_minutes=cfg.get("update_check_minutes", 60),
+            on_state=on_update_state,
+            parent_pid=os.getpid(),
+        )
+        updater.start()
+    overlay.root.after(cfg["poll_ms"], tick)
+    try:
+        overlay.run()
+    finally:
+        if updater is not None:
+            updater.stop()
+        engine.stop()
+        tray.stop()

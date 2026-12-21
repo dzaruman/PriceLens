@@ -1,0 +1,110 @@
+import difflib
+import html as html_mod
+import json
+import re
+from pathlib import Path
+
+_TAG_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+_CYRILLIC_RE = re.compile("[А-Яа-яЁё]")
+
+
+def normalize(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^\w\s]", " ", text.lower().replace("ё", "е").replace("\xa0", " "))
+    return " ".join(cleaned.split())
+
+
+def extract_title(html: str) -> str | None:
+    if not html:
+        return None
+    match = _TAG_RE.search(html)
+    if not match:
+        return None
+    title = html_mod.unescape(match.group(1))
+    title = title.split(" - PoE2DB")[0].strip()
+    if not title or not _CYRILLIC_RE.search(title):
+        return None
+    return title
+
+
+class Dictionary:
+    def __init__(
+        self,
+        names: dict[str, str],
+        aliases: dict[str, str] | None = None,
+        names_en: dict[str, str] | None = None,
+    ):
+        self.names: dict[str, str] = dict(names)
+        self.names_en: dict[str, str] = dict(names_en or {})
+        self.by_norm: dict[str, str] = {}
+        for item_id, name in self.names.items():
+            key = normalize(name)
+            if key and key not in self.by_norm:
+                self.by_norm[key] = item_id
+        if aliases:
+            for alias, item_id in aliases.items():
+                if not isinstance(alias, str) or not isinstance(item_id, str):
+                    continue
+                key = normalize(alias)
+                if key and key not in self.by_norm:
+                    self.by_norm[key] = item_id
+
+    @classmethod
+    def from_files(cls, ru_names_path: Path, aliases_path: Path | None = None) -> "Dictionary":
+        names: dict[str, str] = {}
+        names_en: dict[str, str] = {}
+        try:
+            raw = json.loads(Path(ru_names_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            raw = {}
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if isinstance(items, dict):
+            for item_id, info in items.items():
+                if isinstance(info, dict) and info.get("name_ru"):
+                    names[item_id] = info["name_ru"]
+                    if info.get("name_en"):
+                        names_en[item_id] = info["name_en"]
+
+        aliases: dict[str, str] = {}
+        if aliases_path is not None:
+            try:
+                raw_aliases = json.loads(Path(aliases_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                raw_aliases = {}
+            if isinstance(raw_aliases, dict):
+                for alias, item_id in raw_aliases.items():
+                    if isinstance(alias, str) and isinstance(item_id, str) and alias.strip():
+                        aliases[alias] = item_id
+
+        return cls(names, aliases, names_en)
+
+    def lookup(self, text: str, threshold: float = 0.82) -> list[tuple[str, float]]:
+        norm = normalize(text)
+        if not norm or not self.by_norm:
+            return []
+        if norm in self.by_norm:
+            return [(self.by_norm[norm], 1.0)]
+
+        matches: list[tuple[str, float]] = []
+        matcher = difflib.SequenceMatcher(None, norm, "")
+        norm_len = len(norm)
+        for key, item_id in self.by_norm.items():
+            key_len = len(key)
+            max_len = norm_len + key_len
+            if max_len and (20000 * min(norm_len, key_len)) // max_len < int(threshold * 10000):
+                continue
+            matcher.set_seq2(key)
+            if matcher.quick_ratio() < threshold:
+                continue
+            ratio = matcher.ratio()
+            if ratio >= threshold:
+                matches.append((item_id, ratio))
+        matches.sort(key=lambda pair: pair[1], reverse=True)
+        return matches[:5]
+
+    def name_ru(self, item_id: str) -> str | None:
+        return self.names.get(item_id)
+
+    def name_en(self, item_id: str) -> str | None:
+        return self.names_en.get(item_id)

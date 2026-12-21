@@ -1,0 +1,115 @@
+from PIL import Image
+
+from pricelens.overlay import (
+    PANEL_BORDER,
+    SHADOW_PAD,
+    _premultiply,
+    compute_cursor_position,
+    compute_position,
+    format_label,
+    format_title,
+    render_panel,
+    split_label,
+)
+
+SCREEN = (0, 0, 1920, 1080)
+
+
+def test_position_prefers_right_of_tooltip():
+    assert compute_position((500, 300, 200, 100), (180, 50), SCREEN) == (708, 300)
+
+
+def test_position_flips_left_when_no_room_on_right():
+    assert compute_position((1750, 300, 150, 100), (180, 50), SCREEN) == (1562, 300)
+
+
+def test_position_clamps_vertically_near_bottom_edge():
+    x, y = compute_position((500, 1040, 200, 80), (180, 50), SCREEN)
+    assert x == 708 and y == 1030
+
+
+def test_position_respects_second_monitor_origin():
+    screen2 = (2048, 0, 1920, 1080)
+    assert compute_position((2100, 300, 200, 100), (180, 50), screen2)[0] == 2308
+
+
+def test_format_label_contains_name_and_price():
+    assert format_label("Orb of Chance · Сфера удачи", "1.73 Chaos Orb") == "Orb of Chance · Сфера удачи\n1.73 Chaos Orb"
+
+
+def test_format_title_combines_english_and_russian_names():
+    assert format_title("Orb of Chance", "Сфера удачи") == "Orb of Chance\nСфера удачи"
+    assert format_title("Сфера удачи", "Сфера удачи") == "Сфера удачи"
+    assert format_title(None, "Сфера удачи") == "Сфера удачи"
+    assert format_title("Orb of Chance", None) == "Orb of Chance"
+    assert format_title("", "") == ""
+
+
+def test_cursor_position_places_plate_left_below_cursor_like_reference():
+    assert compute_cursor_position((1280, 700), (180, 50), (0, 0, 2560, 1440)) == (1082, 720)
+
+
+def test_cursor_position_flips_right_when_no_room_on_left():
+    assert compute_cursor_position((100, 300), (180, 50), (0, 0, 1920, 1080)) == (118, 320)
+
+
+def test_cursor_position_clamps_to_monitor_edges():
+    assert compute_cursor_position((2550, 1430), (180, 50), (0, 0, 2560, 1440)) == (2352, 1390)
+    assert compute_cursor_position((10, 10), (180, 50), (0, 0, 2560, 1440)) == (28, 30)
+
+
+def test_cursor_position_on_left_monitor_negative_coords():
+    assert compute_cursor_position((-1000, 600), (180, 50), (-1920, 209, 1920, 1080)) == (-1198, 620)
+
+
+def test_render_panel_has_reference_style_and_respects_scale():
+    small = render_panel("Сфера возвышения", "0.48 сфер возвышения", "Conquerors of Wraeclast", ["1 Божественная сфера = 24.8 Сферы хаоса", "1 Сфера хаоса = 12.03 Сферы возвышения"])
+    big = render_panel("Сфера возвышения", "0.48 сфер возвышения", "Conquerors of Wraeclast", ["1 Божественная сфера = 24.8 Сферы хаоса", "1 Сфера хаоса = 12.03 Сферы возвышения"], scale=2.0)
+    assert small.width >= 180
+    assert big.width > small.width and big.height > small.height
+    assert small.getpixel((0, 0))[3] == 0
+    assert small.getpixel((small.width // 2, small.height // 2))[3] > 0
+    border = small.getpixel((small.width // 2, SHADOW_PAD))
+    assert all(abs(border[i] - PANEL_BORDER[i]) <= 30 for i in range(3))
+    assert border[3] > 180
+    assert render_panel("X", "Y", "", []).width >= 180
+
+
+def test_split_label_keeps_multiline_title_and_last_line_as_price():
+    label = format_label("Orb of Chance\nСфера удачи", "1.73 Chaos Orb")
+    assert label == "Orb of Chance\nСфера удачи\n1.73 Chaos Orb"
+    assert split_label(label) == ("Orb of Chance\nСфера удачи", "1.73 Chaos Orb")
+    assert split_label("Только название") == ("Только название", "")
+
+
+def test_render_panel_accepts_multiline_title_and_centers_lines():
+    one = render_panel("Orb of Chance", "1.73 Chaos Orb", "Conquerors of Wraeclast", ["1 Божественная сфера = 24.8 Сферы хаоса"])
+    two = render_panel("Orb of Chance\nСфера удачи", "1.73 Chaos Orb", "Conquerors of Wraeclast", ["1 Божественная сфера = 24.8 Сферы хаоса"])
+    assert two.height > one.height
+    assert two.width >= one.width
+
+
+def test_render_panel_shrinks_when_no_detail_or_links():
+    bare = render_panel("X", "Y")
+    full = render_panel("X", "Y", "poe.ninja", ["1 Сфера хаоса = 12.03 Сферы возвышения"])
+    assert full.height > bare.height
+
+
+def test_render_panel_draws_currency_icon_in_well():
+    plain = render_panel("Divine Orb", "1 Divine Orb")
+    red = Image.new("RGBA", (64, 64), (255, 0, 0, 255))
+    with_icon = render_panel("Divine Orb", "1 Divine Orb", icon=red)
+    assert with_icon.size == plain.size
+    sample = (SHADOW_PAD + 55, SHADOW_PAD + 55)
+    assert with_icon.getpixel(sample)[0] > 200
+    assert plain.getpixel(sample)[0] < 120
+
+
+def test_premultiply_returns_bgra_bytes_with_scaled_color():
+    image = render_panel("Т", "Ц")
+    raw = _premultiply(image)
+    assert len(raw) == image.width * image.height * 4
+    a = image.getpixel((image.width // 2, image.height // 2))[3]
+    offset = ((image.height // 2) * image.width + image.width // 2) * 4
+    assert raw[offset + 3] == a
+    assert raw[offset] <= image.getpixel((image.width // 2, image.height // 2))[2]
