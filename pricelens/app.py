@@ -59,6 +59,7 @@ class PriceEngine:
         self.snapshot: dict = _empty_snapshot(self.league)
         self.dictionary: Dictionary | None = None
         self._lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -67,15 +68,39 @@ class PriceEngine:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def _refresh(self) -> None:
+    def _refresh(self, force: bool = False) -> bool:
+        if not self._refresh_lock.acquire(blocking=False):
+            return False
         try:
-            snapshot = get_prices(self.league, self.cache_dir, refresh_minutes=self.refresh_minutes)
-        except Exception:
-            snapshot = None
-        if not isinstance(snapshot, dict):
-            return
-        with self._lock:
-            self.snapshot = snapshot
+            with self._lock:
+                previous = self.snapshot
+            try:
+                snapshot = get_prices(
+                    self.league,
+                    self.cache_dir,
+                    refresh_minutes=0 if force else self.refresh_minutes,
+                )
+            except Exception:
+                snapshot = None
+            if not isinstance(snapshot, dict):
+                return False
+            if force:
+                try:
+                    old_at = float((previous or {}).get("fetched_at") or 0)
+                    new_at = float(snapshot.get("fetched_at") or 0)
+                except (TypeError, ValueError, AttributeError):
+                    old_at = new_at = 0.0
+                if new_at <= old_at:
+                    return False
+            with self._lock:
+                self.snapshot = snapshot
+            return True
+        finally:
+            self._refresh_lock.release()
+
+    def refresh_now(self) -> bool:
+        """Обновить цены немедленно, игнорируя возраст кэша."""
+        return self._refresh(force=True)
 
     def _loop(self) -> None:
         interval = max(0.0, float(self.refresh_minutes or 0) * 60.0)
@@ -154,9 +179,14 @@ class PriceEngine:
         rates = snapshot.get("rates") if isinstance(snapshot.get("rates"), dict) else {}
         league = snapshot.get("league") or self.league or ""
         detail = league
+        try:
+            fetched_at = float(snapshot.get("fetched_at") or 0)
+        except (TypeError, ValueError):
+            fetched_at = 0.0
         return {
             "detail": detail,
             "links": price_links(rates.get("chaos_per_div"), rates.get("exalted_per_div")),
+            "fetched_at": fetched_at,
         }
 
     def name_en(self, item_id: str | None) -> str | None:
@@ -599,6 +629,27 @@ def plate_detail(league: str, version: str = __version__) -> str:
     return f"{league} · {version_text}" if league else version_text
 
 
+def format_updated_at(fetched_at) -> str:
+    try:
+        timestamp = float(fetched_at or 0)
+    except (TypeError, ValueError):
+        return ""
+    if timestamp <= 0:
+        return ""
+    try:
+        return time.strftime("%H:%M", time.localtime(timestamp))
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def plate_links(links, fetched_at) -> list[str]:
+    out = list(links or [])
+    updated = format_updated_at(fetched_at)
+    if updated:
+        out.append(f"обновлено {updated}")
+    return out
+
+
 def update_tray_presentation(state: dict) -> dict:
     status = state.get("status", "idle")
     latest = state.get("latest")
@@ -729,6 +780,7 @@ def run(config_path: str = "config.json") -> None:
                     state["anchor"] = anchor_now
                     state["item_id"] = item_id
                     plate = engine.plate_data()
+                    links = plate_links(plate["links"], plate.get("fetched_at"))
                     currency = engine.price_currency(item_id)
                     icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
                     overlay.show(
@@ -736,7 +788,7 @@ def run(config_path: str = "config.json") -> None:
                         anchor_now,
                         state["plate_cursor"],
                         detail=plate_detail(plate["detail"]),
-                        links=plate["links"],
+                        links=links,
                         icon=icon,
                     )
                     state["shown"] = True
@@ -791,11 +843,22 @@ def run(config_path: str = "config.json") -> None:
         if updater is not None:
             updater.apply_async(quit_event.set)
 
+    def request_price_refresh() -> None:
+        def worker() -> None:
+            ok = engine.refresh_now()
+            if ok:
+                print(f"Цены обновлены: {format_updated_at(engine.plate_data().get('fetched_at'))}", file=sys.stderr)
+            else:
+                print("Не удалось обновить цены (сеть или идёт другое обновление)", file=sys.stderr)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     tray = Tray(
         PROJECT_ROOT / "assets" / "app.png",
         quit_event.set,
         on_check_updates=request_check if updates_enabled else None,
         on_apply_update=request_update if updates_enabled else None,
+        on_refresh_prices=request_price_refresh,
     )
     if not tray.start():
         print("Трей-иконка недоступна", file=sys.stderr)

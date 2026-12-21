@@ -74,6 +74,15 @@ def test_fetch_snapshot_reuses_category_items_on_304(tmp_path):
     snap = nc.fetch_snapshot("L", tmp_path, session=session, categories=["Currency"])
     assert set(snap["items"]) == {"alch"}
     assert session.calls[0]["headers"].get("If-None-Match") == '"e1"'
+    assert snap["fetched_at"] > 1.0
+
+
+def test_fetch_snapshot_returns_old_when_network_fails(tmp_path):
+    old = {"league": "L", "fetched_at": 1.0, "rates": {}, "items": {"alch": {"id": "alch", "category": "Currency"}}}
+    nc.save_snapshot(tmp_path, old)
+    session = FakeSession([FakeResponse(0)])
+    snap = nc.fetch_snapshot("L", tmp_path, session=session, categories=["Currency"])
+    assert snap == old
 
 
 def test_get_prices_uses_fresh_cache_without_network(tmp_path):

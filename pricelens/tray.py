@@ -57,12 +57,14 @@ class Tray:
         on_check_updates=None,
         on_apply_update=None,
         on_about=None,
+        on_refresh_prices=None,
     ) -> None:
         self._icon_path = Path(icon_path)
         self._on_quit = on_quit
         self._on_check_updates = on_check_updates
         self._on_apply_update = on_apply_update
         self._on_about = on_about
+        self._on_refresh_prices = on_refresh_prices
         self._icon = None
         self._thread = None
         self._update_version: str | None = None
@@ -89,6 +91,10 @@ class Tray:
             self._on_about()
         else:
             threading.Thread(target=show_about, daemon=True).start()
+
+    def _refresh_prices(self, icon=None, item=None) -> None:
+        if self._on_refresh_prices is not None:
+            self._on_refresh_prices()
 
     def _apply_text(self, item=None) -> str:
         if self._busy:
@@ -121,6 +127,8 @@ class Tray:
                     enabled=lambda item: not self._busy,
                 )
             )
+        if self._on_refresh_prices is not None:
+            items.append(pystray.MenuItem("Обновить цены сейчас", self._refresh_prices))
         if self._on_check_updates is not None or self._on_apply_update is not None:
             items.append(
                 pystray.MenuItem(

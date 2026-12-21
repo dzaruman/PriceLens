@@ -180,6 +180,7 @@ def fetch_snapshot(
     new_etags = dict(etags)
     items: dict[str, dict] = {}
     any_fetched = False
+    any_ok = False
 
     if session is None:
         session = requests.Session()
@@ -195,15 +196,18 @@ def fetch_snapshot(
             if etag:
                 new_etags[cat] = etag
             any_fetched = True
+            any_ok = True
         else:
+            if status == 304:
+                any_ok = True
             for item_id, item in old_items.items():
                 if isinstance(item, dict) and item.get("category") == cat:
                     items[item_id] = item
 
-    if not any_fetched:
+    if not any_ok:
         if old is not None:
             return old
-    else:
+    elif any_fetched:
         _write_json_atomic(cache_dir / _ETAGS_FILE, new_etags)
 
     snapshot = {

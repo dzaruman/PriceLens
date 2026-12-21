@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from PIL import Image
 from pricelens.app import (
@@ -9,9 +10,11 @@ from pricelens.app import (
     cursor_moved,
     filter_dim_lines,
     filter_lines_in_rect,
+    format_updated_at,
     hover_step,
     match_lines,
     plate_detail,
+    plate_links,
     resolve_project_root,
     scan_frame,
     should_hide,
@@ -93,7 +96,7 @@ def test_price_currency_matches_displayed_unit(tmp_path):
 
 def test_plate_data_without_rates_or_league_returns_empty_links(tmp_path):
     eng = PriceEngine({"league": "", "refresh_minutes": 10}, tmp_path)
-    assert eng.plate_data() == {"detail": "", "links": []}
+    assert eng.plate_data() == {"detail": "", "links": [], "fetched_at": 0.0}
 
 
 def test_plate_text_returns_unknown_price_for_known_item_without_price(tmp_path):
@@ -555,6 +558,47 @@ def test_plate_detail_appends_version():
     assert plate_detail("Conquerors of Wraeclast", "0.1.22") == "Conquerors of Wraeclast · PriceLens v0.1.22"
     assert plate_detail("", "0.1.22") == "PriceLens v0.1.22"
     assert plate_detail("  Standard  ", "1.2.3") == "Standard · PriceLens v1.2.3"
+
+
+def test_plate_links_appends_updated_time():
+    ts = time.mktime((2026, 12, 22, 12, 40, 0, 0, 0, -1))
+    assert format_updated_at(ts) == "12:40"
+    assert format_updated_at(0) == ""
+    assert format_updated_at(None) == ""
+    assert format_updated_at("bad") == ""
+    assert plate_links(["rate1", "rate2"], ts) == ["rate1", "rate2", "обновлено 12:40"]
+    assert plate_links(["rate1"], 0) == ["rate1"]
+
+
+def test_price_engine_refresh_now_bypasses_cache_and_updates_snapshot(tmp_path, monkeypatch):
+    calls = []
+    new_snap = {
+        "league": "L",
+        "fetched_at": 200.0,
+        "rates": {"chaos_per_div": 1.0, "exalted_per_div": 2.0},
+        "items": {"a": {"id": "a"}},
+    }
+
+    def fake_get_prices(league, cache_dir, refresh_minutes=10, **kwargs):
+        calls.append(refresh_minutes)
+        return new_snap
+
+    monkeypatch.setattr("pricelens.app.get_prices", fake_get_prices)
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    eng.snapshot = {"league": "L", "fetched_at": 100.0, "rates": {}, "items": {}}
+    assert eng.refresh_now() is True
+    assert calls == [0]
+    assert eng.snapshot is new_snap
+    assert eng.plate_data()["fetched_at"] == 200.0
+
+
+def test_price_engine_refresh_now_returns_false_when_prices_not_updated(tmp_path, monkeypatch):
+    old = {"league": "L", "fetched_at": 100.0, "rates": {}, "items": {}}
+    monkeypatch.setattr("pricelens.app.get_prices", lambda *a, **k: old)
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    eng.snapshot = old
+    assert eng.refresh_now() is False
+    assert eng.snapshot is old
 
 
 def test_update_tray_presentation_states():

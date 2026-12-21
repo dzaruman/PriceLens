@@ -78,6 +78,7 @@ def test_menu_has_update_and_check_actions(tmp_path):
         on_check_updates=lambda: calls.append("check"),
         on_apply_update=lambda: calls.append("apply"),
         on_about=lambda: calls.append("about"),
+        on_refresh_prices=lambda: calls.append("prices"),
     )
     tray.set_update_state("0.2.0", "", busy=False)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
@@ -85,12 +86,14 @@ def test_menu_has_update_and_check_actions(tmp_path):
     assert texts[0] == "Обновить до v0.2.0 и перезапустить"
     assert items[0].visible and items[0].enabled
     assert "Проверить обновления" in texts
+    assert "Обновить цены сейчас" in texts
     assert "О программе" in texts
     assert texts[-1] == "Выход"
     tray._apply()
     tray._check()
     tray._about()
-    assert calls == ["apply", "check", "about"]
+    tray._refresh_prices()
+    assert calls == ["apply", "check", "about", "prices"]
 
     tray.set_update_state("0.2.0", "", busy=True)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
