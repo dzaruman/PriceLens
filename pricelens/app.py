@@ -623,12 +623,6 @@ def _load_dictionary(cache_dir: Path) -> Dictionary:
     return Dictionary.from_files(ru_names, cache_dir / "aliases.json")
 
 
-def plate_detail(league: str, version: str = __version__) -> str:
-    version_text = f"PriceLens v{version}"
-    league = str(league or "").strip()
-    return f"{league} · {version_text}" if league else version_text
-
-
 def format_updated_at(fetched_at) -> str:
     try:
         timestamp = float(fetched_at or 0)
@@ -646,7 +640,7 @@ def plate_links(links, fetched_at) -> list[str]:
     out = list(links or [])
     updated = format_updated_at(fetched_at)
     if updated:
-        out.append(f"обновлено {updated}")
+        out.append(f'Прайс обновлен - "{updated}"')
     return out
 
 
@@ -686,6 +680,7 @@ def run(config_path: str = "config.json") -> None:
     game_title = cfg.get("game_title", "Path of Exile 2")
     idle_poll_ms = cfg.get("idle_poll_ms", 450)
     quit_event = threading.Event()
+    update_flag = {"available": False}
 
     hover_settle_ms = float(cfg.get("hover_settle_ms", 100))
     hide_distance = int(cfg.get("hide_distance", 24))
@@ -787,9 +782,11 @@ def run(config_path: str = "config.json") -> None:
                         format_label(name, text),
                         anchor_now,
                         state["plate_cursor"],
-                        detail=plate_detail(plate["detail"]),
+                        detail=plate["detail"],
                         links=links,
                         icon=icon,
+                        version=__version__,
+                        update_available=update_flag["available"],
                     )
                     state["shown"] = True
                     state["last_seen"] = now
@@ -826,6 +823,7 @@ def run(config_path: str = "config.json") -> None:
         status = update_state.get("status")
         latest = update_state.get("latest")
         version = getattr(latest, "version", None) if latest is not None else None
+        update_flag["available"] = bool(version and version != __version__)
         if status == "available" and version and version != logged_update["version"]:
             logged_update["version"] = version
             print(f"Доступно обновление PriceLens v{version}", file=sys.stderr)

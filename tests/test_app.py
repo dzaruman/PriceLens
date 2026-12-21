@@ -13,7 +13,6 @@ from pricelens.app import (
     format_updated_at,
     hover_step,
     match_lines,
-    plate_detail,
     plate_links,
     resolve_project_root,
     scan_frame,
@@ -554,19 +553,13 @@ def test_choose_anchor_freezes_position_while_same_item_and_title_do_not_jump():
     )
 
 
-def test_plate_detail_appends_version():
-    assert plate_detail("Conquerors of Wraeclast", "0.1.22") == "Conquerors of Wraeclast · PriceLens v0.1.22"
-    assert plate_detail("", "0.1.22") == "PriceLens v0.1.22"
-    assert plate_detail("  Standard  ", "1.2.3") == "Standard · PriceLens v1.2.3"
-
-
 def test_plate_links_appends_updated_time():
     ts = time.mktime((2026, 12, 22, 12, 40, 0, 0, 0, -1))
     assert format_updated_at(ts) == "12:40"
     assert format_updated_at(0) == ""
     assert format_updated_at(None) == ""
     assert format_updated_at("bad") == ""
-    assert plate_links(["rate1", "rate2"], ts) == ["rate1", "rate2", "обновлено 12:40"]
+    assert plate_links(["rate1", "rate2"], ts) == ["rate1", "rate2", 'Прайс обновлен - "12:40"']
     assert plate_links(["rate1"], 0) == ["rate1"]
 
 

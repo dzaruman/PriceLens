@@ -138,6 +138,8 @@ def render_panel(
     links=None,
     scale: float = SCALE,
     icon=None,
+    version: str = "",
+    update_available: bool = False,
 ) -> Image.Image:
     scale = float(scale or 1.0)
     u = SUPERSAMPLE * scale
@@ -158,6 +160,14 @@ def render_panel(
         rows.append((extra[0], detail_font, DETAIL_FG))
         rows += [(line, link_font, LINK_FG) for line in extra[1:]]
 
+    version_label = f"PriceLens v{version}" if version else ""
+    arrow_label = "↑+" if (version_label and update_available) else ""
+    version_w = 0.0
+    if version_label:
+        version_w = probe.textlength(version_label, font=detail_font) / u
+        if arrow_label:
+            version_w += probe.textlength(" " + arrow_label, font=detail_font) / u
+
     title_lines = [line.strip() for line in str(title).replace("\r", "\n").split("\n") if line.strip()] or [""]
     title_line_heights = [sum(title_font.getmetrics()) / u for _line in title_lines]
     title_line_ws = [_tracked_width(probe, line, title_font, tracking) / u for line in title_lines]
@@ -165,6 +175,12 @@ def render_panel(
     center_w = max(max(title_line_ws), price_w)
     footer_w = max((probe.textlength(text, font=font) / u for text, font, _c in rows), default=0.0)
     width = max(MIN_WIDTH, TEXT_LEFT + center_w + RIGHT_PAD, PAD_X * 2 + footer_w)
+    if version_label:
+        if rows:
+            last_row_w = probe.textlength(rows[-1][0], font=rows[-1][1]) / u
+            width = max(width, PAD_X * 2 + last_row_w + 16 + version_w)
+        else:
+            width = max(width, PAD_X * 2 + version_w)
     W = int(round(width))
 
     title_ys = []
@@ -184,10 +200,14 @@ def render_panel(
     for h in row_heights:
         row_ys.append(y_cursor)
         y_cursor += h + FOOTER_STEP
+    version_h = sum(detail_font.getmetrics()) / u if version_label else 0.0
+    version_y = row_ys[-1] if rows else footer_top
     if rows:
         H = int(round(y_cursor - FOOTER_STEP + BOTTOM_PAD))
+        if version_label:
+            H = max(H, int(round(version_y + max(row_heights[-1], version_h) + BOTTOM_PAD)))
     else:
-        H = int(round(divider_y + 12))
+        H = int(round(footer_top + version_h + BOTTOM_PAD)) if version_label else int(round(divider_y + 12))
 
     panel = Image.new("RGBA", (P(W), P(H)), (0, 0, 0, 0))
     mask = Image.new("L", panel.size, 0)
@@ -263,6 +283,22 @@ def render_panel(
 
     for (text, font, color), y in zip(rows, row_ys):
         draw.text((P(PAD_X), P(y)), text, font=font, fill=color, anchor="la")
+
+    if version_label:
+        vy = P(version_y)
+        right = P(W - PAD_X)
+        if arrow_label:
+            arrow_text = " " + arrow_label
+            arrow_w = draw.textlength(arrow_text, font=detail_font)
+            draw.text((right - arrow_w, vy), arrow_text, font=detail_font, fill=NAME_FG, anchor="la")
+            right -= arrow_w
+        draw.text(
+            (right - draw.textlength(version_label, font=detail_font), vy),
+            version_label,
+            font=detail_font,
+            fill=DETAIL_FG,
+            anchor="la",
+        )
 
     panel.putalpha(ImageChops.multiply(panel.getchannel("A"), mask))
 
@@ -623,19 +659,39 @@ class PriceOverlay:
         detail: str = "",
         links=None,
         icon=None,
+        version: str = "",
+        update_available: bool = False,
     ) -> None:
         if icon is None or isinstance(icon, Image.Image):
             icon_key = id(icon) if icon is not None else None
         else:
             icon_key = str(icon)
-        key = (label, anchor, cursor, detail, tuple(links or ()), icon_key)
+        key = (
+            label,
+            anchor,
+            cursor,
+            detail,
+            tuple(links or ()),
+            icon_key,
+            version,
+            bool(update_available),
+        )
         if self._visible and self._last == key:
             return
         point = cursor if cursor is not None else anchor
         if point is not None:
             self.scale = _dpi_scale_at(point[0], point[1])
         title, price = split_label(label)
-        image = render_panel(title, price, detail, links, self.scale, icon=icon)
+        image = render_panel(
+            title,
+            price,
+            detail,
+            links,
+            self.scale,
+            icon=icon,
+            version=version,
+            update_available=update_available,
+        )
         size = (image.width, image.height)
         if cursor is not None:
             screen = _monitor_rect(cursor[0], cursor[1])

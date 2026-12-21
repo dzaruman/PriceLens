@@ -1,4 +1,4 @@
-from PIL import Image
+from PIL import Image, ImageChops
 
 from pricelens.overlay import (
     PANEL_BORDER,
@@ -93,6 +93,21 @@ def test_render_panel_shrinks_when_no_detail_or_links():
     bare = render_panel("X", "Y")
     full = render_panel("X", "Y", "poe.ninja", ["1 Сфера хаоса = 12.03 Сферы возвышения"])
     assert full.height > bare.height
+
+
+def test_render_panel_version_in_bottom_right_corner_and_update_arrow():
+    args = ("Void Flux\nПустотный расплав", "3.48 Chaos Orb", "Conquerors of Wraeclast", ['Прайс обновлен - "02:09"'])
+    no_version = render_panel(*args)
+    base = render_panel(*args, version="0.1.25")
+    updated = render_panel(*args, version="0.1.25", update_available=True)
+    version_diff = ImageChops.difference(base, no_version).getbbox()
+    assert version_diff is not None
+    assert version_diff[0] > base.width // 2
+    assert version_diff[1] > base.height // 2
+    arrow_diff = ImageChops.difference(updated, base).getbbox()
+    assert arrow_diff is not None
+    assert arrow_diff[0] > base.width // 2
+    assert arrow_diff[1] > base.height // 2
 
 
 def test_render_panel_draws_currency_icon_in_well():
