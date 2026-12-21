@@ -38,6 +38,7 @@ NAME_SIZE = 15.2
 PRICE_SIZE = 25.5
 DETAIL_SIZE = 9.5
 LINK_SIZE = 10.2
+ARROW_SIZE = DETAIL_SIZE + 2.0
 PAD_X = 18
 PAD_Y = 15
 TEXT_LEFT = 77
@@ -160,6 +161,7 @@ def render_panel(
     price_font = _load_font(PRICE_FONTS, max(12, P(PRICE_SIZE)))
     detail_font = _load_font(DETAIL_FONTS, max(8, P(DETAIL_SIZE)))
     link_font = _load_font(DETAIL_FONTS, max(8, P(LINK_SIZE)))
+    arrow_font = _load_font(DETAIL_FONTS, max(8, P(ARROW_SIZE)))
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     tracking = TITLE_TRACKING * u
 
@@ -178,7 +180,7 @@ def render_panel(
     if version_label:
         version_w = probe.textlength(version_label, font=detail_font) / u
         if arrow_label:
-            version_w += probe.textlength(" " + arrow_label, font=detail_font) / u
+            version_w += probe.textlength(" " + arrow_label, font=arrow_font) / u
 
     title_lines = [line.strip() for line in str(title).replace("\r", "\n").split("\n") if line.strip()] or [""]
     title_line_heights = [sum(title_font.getmetrics()) / u for _line in title_lines]
@@ -301,8 +303,8 @@ def render_panel(
         right = P(W - PAD_X)
         if arrow_label:
             arrow_text = " " + arrow_label
-            arrow_w = draw.textlength(arrow_text, font=detail_font)
-            draw.text((right - arrow_w, vy), arrow_text, font=detail_font, fill=NAME_FG, anchor="la")
+            arrow_w = draw.textlength(arrow_text, font=arrow_font)
+            draw.text((right - arrow_w, vy), arrow_text, font=arrow_font, fill=NAME_FG, anchor="la")
             right -= arrow_w
         draw.text(
             (right - draw.textlength(version_label, font=detail_font), vy),
