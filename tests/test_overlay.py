@@ -1,11 +1,14 @@
 from PIL import Image, ImageChops
 
 from pricelens.overlay import (
+    DETAIL_FG,
+    LINK_FG,
     PANEL_BORDER,
     SHADOW_PAD,
     _premultiply,
     compute_cursor_position,
     compute_position,
+    footer_row_color,
     format_label,
     format_title,
     render_panel,
@@ -108,6 +111,12 @@ def test_render_panel_version_in_bottom_right_corner_and_update_arrow():
     assert arrow_diff is not None
     assert arrow_diff[0] > base.width // 2
     assert arrow_diff[1] > base.height // 2
+
+
+def test_updated_price_row_uses_same_color_as_version():
+    assert footer_row_color("Conquerors of Wraeclast", 0) == DETAIL_FG
+    assert footer_row_color("1 Божественная сфера = 27.23 Сферы хаоса", 1) == LINK_FG
+    assert footer_row_color('Прайс обновлен - "02:09"', 3) == DETAIL_FG
 
 
 def test_render_panel_draws_currency_icon_in_well():

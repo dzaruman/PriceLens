@@ -213,7 +213,7 @@ def test_scan_frame_falls_back_to_other_scale_when_primary_misses():
 
     found, lines = scan_frame(object(), "ru", 1.0, d, 0.88, ocr_fn=fake_ocr)
     assert found == ("gcp", TOOLTIP_GCP_LINES[0][1])
-    assert calls == [1.0, 1.25]
+    assert calls == [1.0, 1.5, 1.25]
 
     calls.clear()
     found, lines = scan_frame(object(), "ru", 1.25, d, 0.88, ocr_fn=fake_ocr)
@@ -226,7 +226,25 @@ def test_scan_frame_falls_back_to_other_scale_when_primary_misses():
 
     calls.clear()
     assert scan_frame(object(), "ru", 1.25, d, 0.88, ocr_fn=empty_ocr) == (None, [])
-    assert calls == [1.25, 1.0]
+    assert calls == [1.25, 1.5, 1.0]
+
+
+def test_scan_frame_falls_back_to_1_5_scale_for_greater_regal_orb():
+    d = Dictionary({"greater-regal-orb": "Большая сфера царей"})
+    lines = [
+        ("Большая сфера царей", (160, 46, 275, 25)),
+        ("Улучшает волшебный предмет до редкого", (78, 167, 437, 21)),
+        ("Щёлкните правой кнопкой мыши по этому предмету", (80, 200, 430, 21)),
+    ]
+    calls = []
+
+    def fake_ocr(frame, language, scale):
+        calls.append(scale)
+        return lines if abs(scale - 1.5) < 1e-6 else []
+
+    found, _kept = scan_frame(object(), "ru", 1.25, d, 0.88, ocr_fn=fake_ocr)
+    assert found == ("greater-regal-orb", (160, 46, 275, 25))
+    assert calls == [1.25, 1.5]
 
 
 def test_choose_title_candidate_prefers_centered_tooltip_over_stash_labels():

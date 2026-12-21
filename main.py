@@ -1,6 +1,7 @@
 import sys
 
 from pricelens.app import PROJECT_ROOT, run
+from pricelens.single_instance import SingleInstance, show_already_running_warning
 
 
 def _ensure_logs() -> None:
@@ -18,4 +19,12 @@ def _ensure_logs() -> None:
 
 if __name__ == "__main__":
     _ensure_logs()
-    run()
+    instance = SingleInstance()
+    if not instance.acquire():
+        print("PriceLens уже запущен — второй экземпляр не будет открыт.", file=sys.stderr)
+        show_already_running_warning()
+        raise SystemExit(0)
+    try:
+        run()
+    finally:
+        instance.release()

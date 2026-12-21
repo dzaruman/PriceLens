@@ -34,7 +34,7 @@ DETAIL_FONTS = (
 )
 
 SCALE = 1.0
-NAME_SIZE = 14.2
+NAME_SIZE = 15.2
 PRICE_SIZE = 25.5
 DETAIL_SIZE = 9.5
 LINK_SIZE = 10.2
@@ -124,6 +124,15 @@ def _coerce_icon(icon):
         return None
 
 
+UPDATED_PRICE_PREFIX = "Прайс обновлен"
+
+
+def footer_row_color(text: str, index: int):
+    if index == 0 or str(text).startswith(UPDATED_PRICE_PREFIX):
+        return DETAIL_FG
+    return LINK_FG
+
+
 def _draw_diamond(draw, cx, cy, radius, fill):
     draw.polygon(
         [(cx, cy - radius), (cx + radius, cy), (cx, cy + radius), (cx - radius, cy)],
@@ -157,8 +166,11 @@ def render_panel(
     extra = [line for line in (detail, *(links or [])) if line]
     rows = []
     if extra:
-        rows.append((extra[0], detail_font, DETAIL_FG))
-        rows += [(line, link_font, LINK_FG) for line in extra[1:]]
+        rows.append((extra[0], detail_font, footer_row_color(extra[0], 0)))
+        rows += [
+            (line, link_font, footer_row_color(line, index))
+            for index, line in enumerate(extra[1:], start=1)
+        ]
 
     version_label = f"PriceLens v{version}" if version else ""
     arrow_label = "↑+" if (version_label and update_available) else ""
