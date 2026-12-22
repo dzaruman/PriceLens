@@ -51,20 +51,20 @@ def test_tooltip_text_shows_available_update():
 
 
 def test_set_update_state_updates_icon_title_and_menu(tmp_path):
-    from pricelens.version import __version__
+    from pricelens.version import display_version
 
     tray = Tray(tmp_path / "missing.png", lambda: None, on_check_updates=lambda: None, on_apply_update=lambda: None)
     fake = FakeIcon()
     tray._icon = fake
     tray.set_update_state("0.2.0", "Скачивание обновления v0.2.0…", busy=True)
-    assert fake.title == tooltip_text(__version__, "0.2.0")
+    assert fake.title == tooltip_text(display_version(), "0.2.0")
     assert "доступно обновление v0.2.0" in fake.title
     assert fake.menu_updates == 1
     assert tray._apply_text() == "Обновление…"
     tray.set_update_state("0.2.0", "", busy=False)
     assert tray._apply_text() == "Обновить до v0.2.0 и перезапустить"
     tray.set_update_state(None, "", busy=False)
-    assert fake.title == tooltip_text(__version__)
+    assert fake.title == tooltip_text(display_version())
     assert "доступно" not in fake.title
 
 
@@ -106,6 +106,7 @@ def test_about_text_contains_version_and_repo():
     text = about_text("0.1.22")
     assert "PriceLens v0.1.22" in text
     assert "https://github.com/dzaruman/PriceLens" in text
+    assert "isn't affiliated with or endorsed by Grinding Gear Games" in text
 
 
 def test_menu_has_settings_item(tmp_path):

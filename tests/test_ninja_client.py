@@ -15,6 +15,14 @@ SAMPLE = {
 }
 
 
+def test_user_agent_identifies_app_and_contact():
+    from pricelens import updater as up
+
+    assert nc.USER_AGENT.startswith("PriceLens/")
+    assert "https://github.com/dzaruman/PriceLens" in nc.USER_AGENT
+    assert "https://github.com/dzaruman/PriceLens" in up.USER_AGENT
+
+
 def test_parse_overview_joins_lines_with_items_and_skips_unknown():
     items, rates = nc.parse_overview(SAMPLE, "Currency")
     assert list(items) == ["alch"]

@@ -26,6 +26,7 @@ DIST_NAME = "PriceLens"
 RUNTIME_DATA = ("config.json", "cache", "assets", CHANGELOG_FILE.name)
 DEFAULT_UPDATE_REPO = "dzaruman/PriceLens"
 ZIP_EXCLUDED = ("overlay.log", "update.log", ".update", "debug")
+CACHE_ZIP_INCLUDE = ("ru_names.json",)
 
 _VERSION_RE = re.compile(r'__version__\s*=\s*"(\d+)\.(\d+)\.(\d+)"')
 
@@ -39,7 +40,16 @@ def read_version(path: Path = VERSION_FILE) -> str:
 
 
 def write_version(version: str, path: Path = VERSION_FILE) -> None:
-    Path(path).write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    if re.search(r"^__version__\s*=.*$", text, flags=re.M):
+        text = re.sub(r"^__version__\s*=.*$", f'__version__ = "{version}"', text, count=1, flags=re.M)
+    else:
+        text = f'__version__ = "{version}"\n' + text
+    target.write_text(text, encoding="utf-8")
 
 
 def bump_patch(version: str) -> str:
@@ -153,6 +163,9 @@ def create_release_zip(release_dir: Path, zip_path: Path) -> Path:
             rel = path.relative_to(release_dir)
             if rel.parts and rel.parts[0] in ZIP_EXCLUDED:
                 continue
+            if rel.parts and rel.parts[0] == "cache":
+                if len(rel.parts) != 2 or rel.parts[1] not in CACHE_ZIP_INCLUDE:
+                    continue
             archive.write(path, rel.as_posix())
     return zip_path
 

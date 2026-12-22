@@ -582,6 +582,8 @@ class SettingsWindow:
         self._safe_render()
 
     def _choose_mode(self, mode: str) -> None:
+        if mode != "hotkey":
+            return
         if self._recording:
             self._cancel_recording()
         if self._on_mode_change is not None:
@@ -616,8 +618,8 @@ class SettingsWindow:
 
     def _draw_scan(self, state: dict) -> None:
         x0, x1 = 175, 583
-        mode = state.get("mode") or "hotkey"
-        hotkey = display_hotkey(state.get("hotkey") or "F8")
+        mode = "hotkey"
+        hotkey = display_hotkey(state.get("hotkey") or "Ctrl+F")
 
         self._text(x0, 92, "Сканирование", "Palatino Linotype", 15.5, C_TEXT, weight="bold")
         self._text(
@@ -629,26 +631,15 @@ class SettingsWindow:
             C_MUTED,
         )
 
-        card_w = (x1 - x0 - 8) / 2.0
+        card_w = x1 - x0
         card_y, card_h = 140, 96
         self._option_card(
             x0,
             card_y,
             card_w,
             card_h,
-            "При наведении",
-            "Автоматически, когда курсор остановился на предмете",
-            mode == "hover",
-            lambda: self._choose_mode("hover"),
-            badge="рискованно",
-        )
-        self._option_card(
-            x0 + card_w + 8,
-            card_y,
-            card_w,
-            card_h,
             "По кнопке",
-            "Только по нажатию клавиши или кнопки мыши",
+            "Только по нажатию клавиши или кнопки мыши: один снимок экрана на нажатие",
             mode == "hotkey",
             lambda: self._choose_mode("hotkey"),
         )
@@ -1043,14 +1034,23 @@ class SettingsWindow:
             C_MUTED,
             width=408,
         )
-        self._text(x0, 184, "Исходный код и релизы:", "Segoe UI", 10, C_MUTED)
-        self._text(x0, 200, GITHUB_URL, "Segoe UI", 11.5, C_TEXT)
-        self._line(x0, 217, x0 + 290, 217, "#7c6a49")
-        self._region(x0, 184, x0 + 300, 220, lambda: self._open_url(GITHUB_URL))
-        self._line(x0, 232, x1, 232, C_SEP)
-        self._text(x0, 243, "ИСТОРИЯ ИЗМЕНЕНИЙ", "Segoe UI", 9.5, C_GOLD, weight="bold")
-        self._text(x1, 244, "прокрутка — колесо мыши", "Segoe UI", 9, C_MUTED, anchor="ne")
-        self._draw_changes(x0, 262, x1 - x0, 158, self._changelog())
+        self._text(
+            x0,
+            176,
+            "This product isn't affiliated with or endorsed by Grinding Gear Games in any way.",
+            "Segoe UI",
+            9,
+            C_MUTED,
+            width=408,
+        )
+        self._text(x0, 198, "Исходный код и релизы:", "Segoe UI", 10, C_MUTED)
+        self._text(x0, 213, GITHUB_URL, "Segoe UI", 11.5, C_TEXT)
+        self._line(x0, 229, x0 + 290, 229, "#7c6a49")
+        self._region(x0, 198, x0 + 300, 234, lambda: self._open_url(GITHUB_URL))
+        self._line(x0, 242, x1, 242, C_SEP)
+        self._text(x0, 250, "ИСТОРИЯ ИЗМЕНЕНИЙ", "Segoe UI", 9.5, C_GOLD, weight="bold")
+        self._text(x1, 251, "прокрутка — колесо мыши", "Segoe UI", 9, C_MUTED, anchor="ne")
+        self._draw_changes(x0, 266, x1 - x0, 156, self._changelog())
 
     def _open_url(self, url: str) -> None:
         if self._on_open_url is not None:

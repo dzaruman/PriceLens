@@ -11,8 +11,10 @@ from pathlib import Path
 
 import requests
 
+from pricelens.version import __version__
+
 DEFAULT_REPO = "dzaruman/PriceLens"
-USER_AGENT = "PriceLens/0.1 (personal use)"
+USER_AGENT = f"PriceLens/{__version__} (+https://github.com/dzaruman/PriceLens)"
 API_URL = "https://api.github.com/repos/{repo}/releases/latest"
 EXE_NAME = "PriceLens.exe"
 PRESERVED = ("config.json", "cache", "overlay.log", "update.log", ".update")

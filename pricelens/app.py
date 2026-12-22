@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from pricelens.config import load_config, save_config
+from pricelens.config import SCAN_MODES, load_config, migrate_scan_mode, save_config
 from pricelens.dictionary import Dictionary
 from pricelens.hotkey import (
     HotkeyListener,
@@ -27,7 +27,7 @@ from pricelens.screen import (
 from pricelens.settings_window import SettingsWindow
 from pricelens.tray import Tray
 from pricelens.updater import DEFAULT_REPO, UpdateManager, resolve_update_token
-from pricelens.version import __version__
+from pricelens.version import __version__, display_version
 
 _SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
@@ -678,6 +678,8 @@ def run(config_path: str = "config.json") -> None:
     enable_dpi_awareness()
     config_file = PROJECT_ROOT / config_path
     cfg = load_config(config_file)
+    if migrate_scan_mode(cfg):
+        save_config(config_file, cfg)
     cache_dir = PROJECT_ROOT / "cache"
 
     engine = PriceEngine(cfg, cache_dir)
@@ -778,7 +780,7 @@ def run(config_path: str = "config.json") -> None:
                     detail=plate["detail"],
                     links=links,
                     icon=icon,
-                    version=__version__,
+                    version=display_version(),
                     update_available=update_flag["available"],
                 )
                 state["shown"] = True
@@ -803,7 +805,7 @@ def run(config_path: str = "config.json") -> None:
             listener.stop()
             scan_event.clear()
             return
-        spec = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "F8"
+        spec = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
         parsed = parse_hotkey(spec)
         if not parsed or not listener.start(parsed[0], parsed[1]):
             if not parsed:
@@ -823,7 +825,7 @@ def run(config_path: str = "config.json") -> None:
     listener = HotkeyListener(on_press=scan_event.set, on_error=on_hotkey_error)
 
     def set_scan_mode(mode: str) -> None:
-        if mode not in ("hover", "hotkey"):
+        if mode not in SCAN_MODES:
             return
         cfg["scan_mode"] = mode
         save_config(config_file, cfg)
@@ -855,14 +857,14 @@ def run(config_path: str = "config.json") -> None:
         except Exception:
             fetched_at = 0.0
         return {
-        "mode": cfg.get("scan_mode", "hotkey"),
-            "hotkey": normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "F8",
+            "mode": "hotkey",
+            "hotkey": normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F",
             "league": cfg.get("league", ""),
             "fetched_at": fetched_at,
             "refresh_minutes": cfg.get("refresh_minutes", 10),
             "updates_enabled": bool(cfg.get("update_enabled", True)),
             "update_check_minutes": cfg.get("update_check_minutes", 60),
-            "version": __version__,
+            "version": display_version(),
             "update_available": bool(update_flag.get("available")),
             "latest_version": update_flag.get("latest") or "",
             "update_status": update_flag.get("status_text") or "",
@@ -890,7 +892,7 @@ def run(config_path: str = "config.json") -> None:
                 on_toggle_updates=set_updates_enabled,
                 on_open_url=open_url,
                 on_close=settings_closed,
-                version=__version__,
+                version=display_version(),
                 changelog_path=PROJECT_ROOT / "CHANGELOG.md",
                 logo_path=PROJECT_ROOT / "assets" / "logo.png",
             )

@@ -1,5 +1,5 @@
 import json
-from pricelens.config import DEFAULTS, load_config, save_config
+from pricelens.config import DEFAULTS, SCAN_MODES, load_config, migrate_scan_mode, save_config
 
 
 def test_missing_file_returns_defaults(tmp_path):
@@ -37,7 +37,19 @@ def test_corrupt_file_returns_defaults(tmp_path):
 
 def test_defaults_include_scan_settings():
     assert DEFAULTS["scan_mode"] == "hotkey"
-    assert DEFAULTS["scan_hotkey"] == "F8"
+    assert DEFAULTS["scan_hotkey"] == "Ctrl+F"
+
+
+def test_only_manual_scan_mode_is_allowed():
+    assert SCAN_MODES == ("hotkey",)
+
+
+def test_migrate_scan_mode_forces_manual_scanning():
+    cfg = {"scan_mode": "hover", "scan_hotkey": "F8"}
+    assert migrate_scan_mode(cfg) is True
+    assert cfg["scan_mode"] == "hotkey"
+    assert cfg["scan_hotkey"] == "F8"
+    assert migrate_scan_mode(cfg) is False
 
 
 def test_save_config_roundtrip(tmp_path):

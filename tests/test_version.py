@@ -23,6 +23,19 @@ def test_read_and_write_version_roundtrip(tmp_path):
     assert build_release.read_version(path) == "0.1.2"
 
 
+def test_write_version_preserves_build_label(tmp_path):
+    path = tmp_path / "version.py"
+    path.write_text(
+        '__version__ = "0.1.2"\nBUILD_LABEL = "тест"\n\n\ndef display_version():\n    return __version__\n',
+        encoding="utf-8",
+    )
+    build_release.write_version("0.1.3", path)
+    text = path.read_text(encoding="utf-8")
+    assert '__version__ = "0.1.3"' in text
+    assert 'BUILD_LABEL = "тест"' in text
+    assert "def display_version():" in text
+
+
 def test_copy_runtime_data_makes_release_self_contained(tmp_path):
     src = tmp_path / "project"
     (src / "cache").mkdir(parents=True)
@@ -48,9 +61,14 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
     release = tmp_path / "PriceLens-v0.2.0"
     (release / "_internal").mkdir(parents=True)
     (release / "assets").mkdir()
+    (release / "cache" / "icons").mkdir(parents=True)
     (release / "PriceLens.exe").write_bytes(b"exe")
     (release / "_internal" / "data.bin").write_bytes(b"data")
     (release / "assets" / "app.png").write_bytes(b"png")
+    (release / "cache" / "ru_names.json").write_text('{"items": {}}', encoding="utf-8")
+    (release / "cache" / "prices.json").write_text("{}", encoding="utf-8")
+    (release / "cache" / "etags.json").write_text("{}", encoding="utf-8")
+    (release / "cache" / "icons" / "alch.webp").write_bytes(b"icon")
     (release / "overlay.log").write_text("log", encoding="utf-8")
     (release / "update.log").write_text("log", encoding="utf-8")
 
@@ -59,7 +77,12 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
 
     with zipfile.ZipFile(zip_path) as archive:
         names = set(archive.namelist())
-    assert names == {"PriceLens.exe", "_internal/data.bin", "assets/app.png"}
+    assert names == {
+        "PriceLens.exe",
+        "_internal/data.bin",
+        "assets/app.png",
+        "cache/ru_names.json",
+    }
 
 
 SAMPLE_CHANGELOG = """# История изменений

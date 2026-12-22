@@ -2,6 +2,8 @@ import copy
 import json
 from pathlib import Path
 
+SCAN_MODES = ("hotkey",)
+
 DEFAULTS = {
     "league": "Conquerors of Wraeclast",
     "game_title": "Path of Exile 2",
@@ -22,13 +24,22 @@ DEFAULTS = {
     "icon_box": None,
     "overlay_offset": [18, 20],
     "scan_mode": "hotkey",
-    "scan_hotkey": "F8",
+    "scan_hotkey": "Ctrl+F",
     "debug": False,
     "update_enabled": True,
     "update_repo": "dzaruman/PriceLens",
     "update_check_minutes": 60,
     "update_token": "",
 }
+
+
+def migrate_scan_mode(cfg: dict) -> bool:
+    if not isinstance(cfg, dict):
+        return False
+    if cfg.get("scan_mode") in SCAN_MODES:
+        return False
+    cfg["scan_mode"] = "hotkey"
+    return True
 
 
 def load_config(path: str | Path) -> dict:

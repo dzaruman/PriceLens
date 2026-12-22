@@ -1,7 +1,11 @@
 import threading
 from pathlib import Path
 
-from pricelens.version import __version__
+from pricelens.version import __version__, display_version
+
+GGG_DISCLAIMER = (
+    "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+)
 
 
 def _load_image(icon_path):
@@ -24,19 +28,22 @@ def tooltip_text(version: str, update_version: str | None = None) -> str:
     return base
 
 
-def about_text(version: str = __version__) -> str:
+def about_text(version: str | None = None) -> str:
+    version = version or display_version()
     return (
         f"PriceLens v{version}\n\n"
         "Подсказка цен для Path of Exile 2.\n"
         "Цены и курсы: poe.ninja.\n\n"
+        f"{GGG_DISCLAIMER}\n\n"
         "https://github.com/dzaruman/PriceLens"
     )
 
 
-def show_about(version: str = __version__) -> None:
+def show_about(version: str | None = None) -> None:
     try:
         import ctypes
 
+        version = version or display_version()
         MB_ICONINFORMATION = 0x40
         MB_TOPMOST = 0x40000
         ctypes.windll.user32.MessageBoxW(
@@ -157,7 +164,7 @@ class Tray:
         if icon is None:
             return
         try:
-            icon.title = tooltip_text(__version__, self._update_version)
+            icon.title = tooltip_text(display_version(), self._update_version)
         except Exception:
             pass
         try:
@@ -194,7 +201,7 @@ class Tray:
 
             image = _load_image(self._icon_path)
             menu = self._make_menu()
-            title = tooltip_text(__version__, self._update_version)
+            title = tooltip_text(display_version(), self._update_version)
             self._icon = pystray.Icon("pricelens", image, title, menu)
             self._thread = threading.Thread(target=self._icon.run, daemon=True)
             self._thread.start()

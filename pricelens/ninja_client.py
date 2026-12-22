@@ -6,7 +6,9 @@ from pathlib import Path
 
 import requests
 
-USER_AGENT = "PriceLens/0.1 (personal use)"
+from pricelens.version import __version__
+
+USER_AGENT = f"PriceLens/{__version__} (+https://github.com/dzaruman/PriceLens)"
 OVERVIEW_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 CATEGORIES = [
     "Currency",
