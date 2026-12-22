@@ -1,5 +1,5 @@
-__version__ = "0.1.40"
-BUILD_LABEL = "тест"
+__version__ = "0.1.41"
+BUILD_LABEL = ""
 
 
 def display_version() -> str:

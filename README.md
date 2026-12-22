@@ -3,8 +3,6 @@
 Оверлей-подсказка цен для **Path of Exile 2** (Windows): распознаёт предмет в тултипе по OCR
 и показывает цену с [poe.ninja](https://poe.ninja) поверх игры.
 
-> Это тестовая сборка с пометкой «тест» в версии приложения.
-
 > This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 ## Возможности
@@ -34,9 +32,10 @@
 2. Скачайте архив `PriceLens-vX.Y.Z.zip` нужной версии.
 3. Распакуйте в любую папку и запустите `PriceLens.exe`.
 
-В архиве есть только необходимые файлы приложения и словарь названий `cache/ru_names.json`.
-Цены и иконки валют не распространяются в архиве: цены загружаются с poe.ninja при запуске,
-иконки при отсутствии заменяются встроенным значком.
+В архиве есть необходимые файлы приложения, словарь названий `cache/ru_names.json` и иконки
+`cache/icons/` (графика принадлежит Grinding Gear Games и не входит в лицензию MIT).
+Цены и ETag в архив не входят: цены загружаются с poe.ninja при первом запуске,
+а при отсутствии иконки используется встроенный значок.
 
 ## Использование
 
@@ -123,6 +122,7 @@ assets/                  иконка и логотип
 CHANGELOG.md             история изменений (Keep a Changelog)
 README.md                этот файл
 LICENSE                  лицензия MIT на код проекта
+THIRD_PARTY_NOTICES.md   лицензии сторонних библиотек и оговорки по данным
 ```
 
 ## Разработка
@@ -135,7 +135,7 @@ python tools/build_release.py
 `tools/build_release.py` бампит patch-версию в `pricelens/version.py`, переносит раздел
 `Unreleased` из `CHANGELOG.md`, прогоняет тесты, собирает onedir-сборку в
 `releases/PriceLens-vX.Y.Z/` и zip. В zip попадают `PriceLens.exe`, `_internal/`, `assets/`,
-`config.json`, `CHANGELOG.md` и `cache/ru_names.json`; цены, ETag и иконки не упаковываются.
+`config.json`, `CHANGELOG.md`, `cache/ru_names.json` и `cache/icons/`; цены и ETag не упаковываются.
 Перед сборкой закройте запущенный `PriceLens.exe`.
 
 Флаги: `--no-bump` — пересобрать текущую версию без бампа; `--publish` — загрузить zip в GitHub
@@ -151,4 +151,6 @@ Releases (используется только по явной команде).
 ## Лицензия
 
 Код проекта распространяется под лицензией MIT — см. [LICENSE](LICENSE).
-Данные и материалы Path of Exile, poe.ninja и poe2db под эту лицензию не попадают.
+Лицензии сторонних библиотек перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Данные и материалы Path of Exile, poe.ninja и poe2db, включая игровые иконки, под лицензию MIT
+не попадают.

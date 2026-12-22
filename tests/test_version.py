@@ -82,6 +82,7 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
         "_internal/data.bin",
         "assets/app.png",
         "cache/ru_names.json",
+        "cache/icons/alch.webp",
     }
 
 

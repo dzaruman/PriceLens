@@ -26,7 +26,7 @@ DIST_NAME = "PriceLens"
 RUNTIME_DATA = ("config.json", "cache", "assets", CHANGELOG_FILE.name)
 DEFAULT_UPDATE_REPO = "dzaruman/PriceLens"
 ZIP_EXCLUDED = ("overlay.log", "update.log", ".update", "debug")
-CACHE_ZIP_INCLUDE = ("ru_names.json",)
+CACHE_ZIP_INCLUDE = ("ru_names.json", "icons")
 
 _VERSION_RE = re.compile(r'__version__\s*=\s*"(\d+)\.(\d+)\.(\d+)"')
 
@@ -164,7 +164,7 @@ def create_release_zip(release_dir: Path, zip_path: Path) -> Path:
             if rel.parts and rel.parts[0] in ZIP_EXCLUDED:
                 continue
             if rel.parts and rel.parts[0] == "cache":
-                if len(rel.parts) != 2 or rel.parts[1] not in CACHE_ZIP_INCLUDE:
+                if len(rel.parts) < 2 or rel.parts[1] not in CACHE_ZIP_INCLUDE:
                     continue
             archive.write(path, rel.as_posix())
     return zip_path
