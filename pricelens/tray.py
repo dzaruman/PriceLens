@@ -58,6 +58,7 @@ class Tray:
         on_apply_update=None,
         on_about=None,
         on_refresh_prices=None,
+        on_open_settings=None,
     ) -> None:
         self._icon_path = Path(icon_path)
         self._on_quit = on_quit
@@ -65,6 +66,7 @@ class Tray:
         self._on_apply_update = on_apply_update
         self._on_about = on_about
         self._on_refresh_prices = on_refresh_prices
+        self._on_open_settings = on_open_settings
         self._icon = None
         self._thread = None
         self._update_version: str | None = None
@@ -95,6 +97,10 @@ class Tray:
     def _refresh_prices(self, icon=None, item=None) -> None:
         if self._on_refresh_prices is not None:
             self._on_refresh_prices()
+
+    def _open_settings(self, icon=None, item=None) -> None:
+        if self._on_open_settings is not None:
+            self._on_open_settings()
 
     def _apply_text(self, item=None) -> str:
         if self._busy:
@@ -138,6 +144,8 @@ class Tray:
                     visible=lambda item: bool(self._status_text),
                 )
             )
+        if self._on_open_settings is not None:
+            items.append(pystray.MenuItem("Настройки…", self._open_settings))
         if items:
             items.append(pystray.Menu.SEPARATOR)
         items.append(pystray.MenuItem("О программе", self._about))
@@ -154,6 +162,18 @@ class Tray:
             pass
         try:
             icon.update_menu()
+        except Exception:
+            pass
+
+    def refresh_menu(self) -> None:
+        self._refresh_icon()
+
+    def notify(self, title: str, message: str) -> None:
+        icon = self._icon
+        if icon is None:
+            return
+        try:
+            icon.notify(str(message), str(title))
         except Exception:
             pass
 

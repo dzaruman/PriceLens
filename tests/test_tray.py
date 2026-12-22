@@ -106,3 +106,23 @@ def test_about_text_contains_version_and_repo():
     text = about_text("0.1.22")
     assert "PriceLens v0.1.22" in text
     assert "https://github.com/dzaruman/PriceLens" in text
+
+
+def test_menu_has_settings_item(tmp_path):
+    calls = []
+    tray = Tray(
+        tmp_path / "missing.png",
+        lambda: None,
+        on_open_settings=lambda: calls.append("settings"),
+    )
+    items = [item for item in tray._make_menu().items if item.text]
+    settings = [item for item in items if item.text == "Настройки…"]
+    assert len(settings) == 1
+    settings[0](None)
+    assert calls == ["settings"]
+
+
+def test_settings_item_hidden_without_callback(tmp_path):
+    tray = Tray(tmp_path / "missing.png", lambda: None)
+    texts = [item.text for item in tray._make_menu().items if item.text]
+    assert "Настройки…" not in texts

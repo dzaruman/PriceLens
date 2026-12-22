@@ -1,5 +1,5 @@
 import json
-from pricelens.config import DEFAULTS, load_config
+from pricelens.config import DEFAULTS, load_config, save_config
 
 
 def test_missing_file_returns_defaults(tmp_path):
@@ -33,3 +33,25 @@ def test_corrupt_file_returns_defaults(tmp_path):
     p = tmp_path / "config.json"
     p.write_text("{not json", encoding="utf-8")
     assert load_config(p) == DEFAULTS
+
+
+def test_defaults_include_scan_settings():
+    assert DEFAULTS["scan_mode"] == "hotkey"
+    assert DEFAULTS["scan_hotkey"] == "F8"
+
+
+def test_save_config_roundtrip(tmp_path):
+    p = tmp_path / "config.json"
+    cfg = load_config(p)
+    cfg["scan_mode"] = "hotkey"
+    cfg["scan_hotkey"] = "Ctrl+Shift+X"
+    assert save_config(p, cfg) is True
+    loaded = load_config(p)
+    assert loaded["scan_mode"] == "hotkey"
+    assert loaded["scan_hotkey"] == "Ctrl+Shift+X"
+    assert loaded["ocr_scale"] == DEFAULTS["ocr_scale"]
+
+
+def test_save_config_returns_false_when_path_unwritable(tmp_path):
+    p = tmp_path / "missing_dir" / "config.json"
+    assert save_config(p, {"scan_mode": "hotkey"}) is False

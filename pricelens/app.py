@@ -6,8 +6,14 @@ from pathlib import Path
 
 from PIL import Image
 
-from pricelens.config import load_config
+from pricelens.config import load_config, save_config
 from pricelens.dictionary import Dictionary
+from pricelens.hotkey import (
+    HotkeyListener,
+    hotkey_error_text,
+    normalize_hotkey,
+    parse_hotkey,
+)
 from pricelens.ninja_client import get_prices
 from pricelens.overlay import PriceOverlay, format_label, format_title
 from pricelens.prices import format_price, price_links
@@ -18,6 +24,7 @@ from pricelens.screen import (
     enable_dpi_awareness,
     is_game_foreground,
 )
+from pricelens.settings_window import SettingsWindow
 from pricelens.tray import Tray
 from pricelens.updater import DEFAULT_REPO, UpdateManager, resolve_update_token
 from pricelens.version import __version__
@@ -235,6 +242,7 @@ MIN_BODY_LINES = 2
 RESCAN_DISTANCE = 12
 MAX_RETRIES_AT_SPOT = 8
 FAST_POLL_MS = 60
+HOTKEY_POLL_MS = 15
 FALLBACK_OCR_SCALES = (1.5, 1.0, 1.25)
 
 
@@ -668,7 +676,8 @@ def update_tray_presentation(state: dict) -> dict:
 def run(config_path: str = "config.json") -> None:
     print(f"PriceLens v{__version__}", file=sys.stderr)
     enable_dpi_awareness()
-    cfg = load_config(PROJECT_ROOT / config_path)
+    config_file = PROJECT_ROOT / config_path
+    cfg = load_config(config_file)
     cache_dir = PROJECT_ROOT / "cache"
 
     engine = PriceEngine(cfg, cache_dir)
@@ -680,12 +689,17 @@ def run(config_path: str = "config.json") -> None:
     game_title = cfg.get("game_title", "Path of Exile 2")
     idle_poll_ms = cfg.get("idle_poll_ms", 450)
     quit_event = threading.Event()
-    update_flag = {"available": False}
+    update_flag = {"available": False, "latest": "", "status_text": ""}
 
     hover_settle_ms = float(cfg.get("hover_settle_ms", 100))
     hide_distance = int(cfg.get("hide_distance", 24))
     retry_ms = float(cfg.get("retry_ms", 250))
     fast_poll_ms = max(30, min(int(cfg.get("poll_ms", 150)), FAST_POLL_MS))
+    hotkey_poll_ms = max(10, min(int(cfg.get("poll_ms", 150)), HOTKEY_POLL_MS))
+
+    scan_event = threading.Event()
+    settings_request = threading.Event()
+    settings_state = {"window": None}
 
     state = {
         "shown": False,
@@ -701,23 +715,223 @@ def run(config_path: str = "config.json") -> None:
         "item_id": None,
         "plate_cursor": None,
         "plate": None,
+            "mode": cfg.get("scan_mode", "hotkey"),
     }
 
     def reset_show() -> None:
         reset_show_state(state)
+
+    def scan_and_show(cursor, now) -> bool:
+        """Снять область вокруг курсора, распознать предмет и показать плашку."""
+        frame, (left, top) = capture_around_cursor(cursor, tuple(cfg["capture_size"]))
+        own_rect = None
+        if state["shown"] and state["plate"] is not None:
+            own_rect = (
+                state["plate"][0] - left,
+                state["plate"][1] - top,
+                state["plate"][2],
+                state["plate"][3],
+            )
+        found, lines = scan_frame(
+            frame,
+            cfg["ocr_language"],
+            cfg.get("ocr_scale", 1.25),
+            dictionary,
+            cfg["fuzzy_threshold"],
+            own_rect=own_rect,
+        )
+        shown_now = False
+        item_id = None
+        text = None
+        if found:
+            item_id = found[0]
+            text = engine.plate_text(item_id)
+            name = format_title(engine.name_en(item_id), engine.name_ru(item_id))
+            if text and name:
+                state["attempts"] = 0
+                bbox = tooltip_bbox(found[1], lines)
+                new_anchor = (bbox[0] + left, bbox[1] + top, bbox[2], bbox[3])
+                new_title = (found[1][0] + left, found[1][1] + top, found[1][2], found[1][3])
+                title_now, anchor_now = choose_anchor(
+                    state["shown"],
+                    state["item_id"],
+                    state["title"],
+                    state["anchor"],
+                    item_id,
+                    new_title,
+                    new_anchor,
+                )
+                if not state["shown"] or state["item_id"] != item_id:
+                    state["plate_cursor"] = cursor
+                    state["shown_pos"] = cursor
+                state["title"] = title_now
+                state["anchor"] = anchor_now
+                state["item_id"] = item_id
+                plate = engine.plate_data()
+                links = plate_links(plate["links"], plate.get("fetched_at"))
+                currency = engine.price_currency(item_id)
+                icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
+                overlay.show(
+                    format_label(name, text),
+                    anchor_now,
+                    state["plate_cursor"],
+                    detail=plate["detail"],
+                    links=links,
+                    icon=icon,
+                    version=__version__,
+                    update_available=update_flag["available"],
+                )
+                state["shown"] = True
+                state["last_seen"] = now
+                state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
+                shown_now = True
+        if cfg.get("debug"):
+            title_crop = None
+            if found:
+                x, y, w, h = found[1]
+                title_crop = frame.crop((max(0, x - 4), max(0, y - 4), x + w + 4, y + h + 4))
+            save_debug(frame, found[1] if found else None, title_crop, item_id, text, PROJECT_ROOT / "debug")
+        return shown_now
+
+    def configure_hotkey() -> None:
+        if settings_state.get("window") is not None:
+            listener.stop()
+            scan_event.clear()
+            return
+        mode = cfg.get("scan_mode", "hotkey")
+        if mode != "hotkey":
+            listener.stop()
+            scan_event.clear()
+            return
+        spec = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "F8"
+        parsed = parse_hotkey(spec)
+        if not parsed or not listener.start(parsed[0], parsed[1]):
+            if not parsed:
+                print(f"Некорректная горячая клавиша в настройках: {spec}", file=sys.stderr)
+        elif listener.spec == spec:
+            print(f"Сканирование по кнопке: {spec}", file=sys.stderr)
+
+    def on_hotkey_error(code: int) -> None:
+        text = hotkey_error_text(code)
+        print(f"Горячая клавиша не назначена: {text}", file=sys.stderr)
+        if tray is not None:
+            try:
+                tray.notify("PriceLens", f"{text}. Назначьте другую клавишу в настройках.")
+            except Exception:
+                pass
+
+    listener = HotkeyListener(on_press=scan_event.set, on_error=on_hotkey_error)
+
+    def set_scan_mode(mode: str) -> None:
+        if mode not in ("hover", "hotkey"):
+            return
+        cfg["scan_mode"] = mode
+        save_config(config_file, cfg)
+        configure_hotkey()
+
+    def set_scan_hotkey(spec: str) -> None:
+        norm = normalize_hotkey(spec)
+        if not norm:
+            return
+        cfg["scan_hotkey"] = norm
+        save_config(config_file, cfg)
+        configure_hotkey()
+
+    def set_updates_enabled(enabled: bool) -> None:
+        cfg["update_enabled"] = bool(enabled)
+        save_config(config_file, cfg)
+
+    def open_url(url: str) -> None:
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    def settings_state_snapshot() -> dict:
+        try:
+            fetched_at = engine.plate_data().get("fetched_at") or 0.0
+        except Exception:
+            fetched_at = 0.0
+        return {
+        "mode": cfg.get("scan_mode", "hotkey"),
+            "hotkey": normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "F8",
+            "league": cfg.get("league", ""),
+            "fetched_at": fetched_at,
+            "refresh_minutes": cfg.get("refresh_minutes", 10),
+            "updates_enabled": bool(cfg.get("update_enabled", True)),
+            "update_check_minutes": cfg.get("update_check_minutes", 60),
+            "version": __version__,
+            "update_available": bool(update_flag.get("available")),
+            "latest_version": update_flag.get("latest") or "",
+            "update_status": update_flag.get("status_text") or "",
+        }
+
+    def settings_closed() -> None:
+        settings_state["window"] = None
+        configure_hotkey()
+
+    def open_settings_window() -> None:
+        existing = settings_state.get("window")
+        if existing is not None:
+            existing.focus()
+            return
+        listener.stop()
+        scan_event.clear()
+        try:
+            win = SettingsWindow(
+                overlay.root,
+                get_state=settings_state_snapshot,
+                on_mode_change=set_scan_mode,
+                on_hotkey_change=set_scan_hotkey,
+                on_refresh_prices=request_price_refresh,
+                on_check_updates=request_check if updates_enabled else None,
+                on_toggle_updates=set_updates_enabled,
+                on_open_url=open_url,
+                on_close=settings_closed,
+                version=__version__,
+                changelog_path=PROJECT_ROOT / "CHANGELOG.md",
+                logo_path=PROJECT_ROOT / "assets" / "logo.png",
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть окно настроек: {exc}", file=sys.stderr)
+            configure_hotkey()
+            return
+        settings_state["window"] = win
 
     def tick() -> None:
         if quit_event.is_set():
             print("Остановка по команде из трея", file=sys.stderr)
             overlay.stop()
             return
-        found = None
-        item_id = None
-        text = None
-        name = None
         fast = False
+        hotkey_active = False
+        started = time.monotonic() * 1000.0
+        now = started
         try:
-            now = time.monotonic() * 1000.0
+            if settings_request.is_set():
+                settings_request.clear()
+                open_settings_window()
+            if settings_state.get("window") is not None:
+                if state["shown"]:
+                    overlay.hide()
+                reset_show()
+                state["cursor"] = None
+                state["scanned_pos"] = None
+                state["attempts"] = 0
+                scan_event.clear()
+                return
+            mode = cfg.get("scan_mode", "hotkey")
+            if state.get("mode") != mode:
+                if state["shown"]:
+                    overlay.hide()
+                reset_show()
+                state["cursor"] = None
+                state["scanned_pos"] = None
+                state["attempts"] = 0
+                scan_event.clear()
+                state["mode"] = mode
             if not is_game_foreground(game_title):
                 if state["shown"]:
                     overlay.hide()
@@ -725,90 +939,44 @@ def run(config_path: str = "config.json") -> None:
                 state["cursor"] = None
                 state["scanned_pos"] = None
                 state["attempts"] = 0
+                scan_event.clear()
                 return
             cursor = cursor_pos()
+            if mode == "hotkey":
+                fast = True
+                hotkey_active = True
+                if should_hide_on_move(state["shown"], cursor, state.get("shown_pos"), hide_distance):
+                    overlay.hide()
+                    reset_show()
+                if not scan_event.is_set():
+                    return
+                scan_event.clear()
+                if not scan_and_show(cursor, now):
+                    if state["shown"]:
+                        overlay.hide()
+                    reset_show()
+                return
             action, fast = hover_step(state, cursor, now, hover_settle_ms, hide_distance, retry_ms)
             if action == "hide":
                 overlay.hide()
                 return
             if action != "scan":
                 return
-            frame, (left, top) = capture_around_cursor(cursor, tuple(cfg["capture_size"]))
-            own_rect = None
-            if state["shown"] and state["plate"] is not None:
-                own_rect = (
-                    state["plate"][0] - left,
-                    state["plate"][1] - top,
-                    state["plate"][2],
-                    state["plate"][3],
-                )
-            found, lines = scan_frame(
-                frame,
-                cfg["ocr_language"],
-                cfg.get("ocr_scale", 1.25),
-                dictionary,
-                cfg["fuzzy_threshold"],
-                own_rect=own_rect,
-            )
-            if found:
-                item_id = found[0]
-                text = engine.plate_text(item_id)
-                name = format_title(engine.name_en(item_id), engine.name_ru(item_id))
-                if text and name:
-                    state["attempts"] = 0
-                    bbox = tooltip_bbox(found[1], lines)
-                    new_anchor = (bbox[0] + left, bbox[1] + top, bbox[2], bbox[3])
-                    new_title = (found[1][0] + left, found[1][1] + top, found[1][2], found[1][3])
-                    title_now, anchor_now = choose_anchor(
-                        state["shown"],
-                        state["item_id"],
-                        state["title"],
-                        state["anchor"],
-                        item_id,
-                        new_title,
-                        new_anchor,
-                    )
-                    if not state["shown"] or state["item_id"] != item_id:
-                        state["plate_cursor"] = cursor
-                        state["shown_pos"] = cursor
-                    state["title"] = title_now
-                    state["anchor"] = anchor_now
-                    state["item_id"] = item_id
-                    plate = engine.plate_data()
-                    links = plate_links(plate["links"], plate.get("fetched_at"))
-                    currency = engine.price_currency(item_id)
-                    icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
-                    overlay.show(
-                        format_label(name, text),
-                        anchor_now,
-                        state["plate_cursor"],
-                        detail=plate["detail"],
-                        links=links,
-                        icon=icon,
-                        version=__version__,
-                        update_available=update_flag["available"],
-                    )
-                    state["shown"] = True
-                    state["last_seen"] = now
-                    state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
-            if not (found and text and name):
+            if not scan_and_show(cursor, now):
                 if should_hide(state["shown"], state["last_seen"], now, cfg["tooltip_absence_ms"]):
                     overlay.hide()
                     reset_show()
-            if cfg.get("debug"):
-                title_crop = None
-                if found:
-                    x, y, w, h = found[1]
-                    title_crop = frame.crop((max(0, x - 4), max(0, y - 4), x + w + 4, y + h + 4))
-                save_debug(frame, found[1] if found else None, title_crop, item_id, text, PROJECT_ROOT / "debug")
         except Exception as exc:
             print(f"Ошибка в цикле оверлея: {exc}", file=sys.stderr)
         finally:
             if quit_event.is_set():
                 overlay.stop()
             else:
-                tick_budget = max(0.0, float(cfg.get("poll_ms", 150)) - (time.monotonic() * 1000.0 - now))
-                base_delay = fast_poll_ms if (fast or state["shown"] or cfg.get("debug")) else idle_poll_ms
+                tick_budget = max(0.0, float(cfg.get("poll_ms", 150)) - (time.monotonic() * 1000.0 - started))
+                if hotkey_active:
+                    base_delay = hotkey_poll_ms
+                else:
+                    base_delay = fast_poll_ms if (fast or state["shown"] or cfg.get("debug")) else idle_poll_ms
                 delay = max(10, int(min(base_delay, tick_budget)))
                 overlay.root.after(delay, tick)
 
@@ -818,12 +986,15 @@ def run(config_path: str = "config.json") -> None:
     logged_update = {"version": None, "error": None}
 
     def on_update_state(update_state: dict) -> None:
+        presentation = update_tray_presentation(update_state)
         if tray is not None:
-            tray.set_update_state(**update_tray_presentation(update_state))
+            tray.set_update_state(**presentation)
         status = update_state.get("status")
         latest = update_state.get("latest")
         version = getattr(latest, "version", None) if latest is not None else None
         update_flag["available"] = bool(version and version != __version__)
+        update_flag["latest"] = version or ""
+        update_flag["status_text"] = presentation.get("status_text", "")
         if status == "available" and version and version != logged_update["version"]:
             logged_update["version"] = version
             print(f"Доступно обновление PriceLens v{version}", file=sys.stderr)
@@ -857,9 +1028,11 @@ def run(config_path: str = "config.json") -> None:
         on_check_updates=request_check if updates_enabled else None,
         on_apply_update=request_update if updates_enabled else None,
         on_refresh_prices=request_price_refresh,
+        on_open_settings=settings_request.set,
     )
     if not tray.start():
         print("Трей-иконка недоступна", file=sys.stderr)
+    configure_hotkey()
     if updates_enabled:
         updater = UpdateManager(
             current_version=__version__,
@@ -876,6 +1049,13 @@ def run(config_path: str = "config.json") -> None:
     try:
         overlay.run()
     finally:
+        window = settings_state.get("window")
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+        listener.stop()
         if updater is not None:
             updater.stop()
         engine.stop()

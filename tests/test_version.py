@@ -62,6 +62,48 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
     assert names == {"PriceLens.exe", "_internal/data.bin", "assets/app.png"}
 
 
+SAMPLE_CHANGELOG = """# История изменений
+
+## [Unreleased]
+
+### Добавлено
+- Новая кнопка.
+
+## [0.1.0] - 2026-01-01
+
+### Добавлено
+- Первый выпуск.
+"""
+
+
+def test_move_unreleased_to_version_creates_release_section(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(SAMPLE_CHANGELOG, encoding="utf-8")
+
+    assert build_release.move_unreleased_to_version("0.1.1", "2026-12-22", path) is True
+
+    text = path.read_text(encoding="utf-8")
+    assert "## [Unreleased]\n\n## [0.1.1] - 2026-12-22\n\n### Добавлено\n- Новая кнопка." in text
+    assert text.index("## [0.1.1] - 2026-12-22") < text.index("## [0.1.0] - 2026-01-01")
+    assert build_release.changelog_notes("0.1.1", path) == "### Добавлено\n- Новая кнопка."
+    assert build_release.changelog_notes("0.1.0", path) == "### Добавлено\n- Первый выпуск."
+    assert build_release.move_unreleased_to_version("0.1.2", "2026-12-23", path) is False
+
+
+def test_move_unreleased_returns_false_when_empty_or_missing(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    assert build_release.move_unreleased_to_version("0.1.1", "2026-12-22", path) is False
+    path.write_text("# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- old\n", encoding="utf-8")
+    assert build_release.move_unreleased_to_version("0.1.1", "2026-12-22", path) is False
+    assert build_release.changelog_notes("9.9.9", path) == ""
+
+
+def test_project_changelog_has_unreleased_section():
+    changelog = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
+    assert changelog.exists()
+    assert "## [Unreleased]" in changelog.read_text(encoding="utf-8")
+
+
 def test_publish_github_release_creates_or_uploads(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(build_release, "_run", lambda cmd: calls.append(cmd) or 0)
@@ -72,12 +114,19 @@ def test_publish_github_release_creates_or_uploads(monkeypatch, tmp_path):
 
     monkeypatch.setattr(build_release.subprocess, "run", lambda *a, **k: Result(1))
     zip_path = tmp_path / "PriceLens-v0.2.0.zip"
-    assert build_release.publish_github_release("0.2.0", zip_path) == 0
+    assert build_release.publish_github_release("0.2.0", zip_path, notes="### Добавлено\n- Кнопка.") == 0
     assert calls[-1][:4] == ["gh", "release", "create", "v0.2.0"]
     assert "--latest" in calls[-1]
+    assert calls[-1][calls[-1].index("--notes") + 1] == "### Добавлено\n- Кнопка."
 
     calls.clear()
     monkeypatch.setattr(build_release.subprocess, "run", lambda *a, **k: Result(0))
+    assert build_release.publish_github_release("0.2.0", zip_path, notes="### Исправлено\n- Баг.") == 0
+    assert calls[0][:4] == ["gh", "release", "upload", "v0.2.0"]
+    assert "--clobber" in calls[0]
+    assert calls[-1][:4] == ["gh", "release", "edit", "v0.2.0"]
+    assert calls[-1][calls[-1].index("--notes") + 1] == "### Исправлено\n- Баг."
+
+    calls.clear()
     assert build_release.publish_github_release("0.2.0", zip_path) == 0
-    assert calls[-1][:4] == ["gh", "release", "upload", "v0.2.0"]
-    assert "--clobber" in calls[-1]
+    assert calls[-1][calls[-1].index("--notes") + 1] == "PriceLens v0.2.0"

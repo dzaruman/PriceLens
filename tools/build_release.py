@@ -11,16 +11,19 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "pricelens" / "version.py"
+CHANGELOG_FILE = ROOT / "CHANGELOG.md"
+UNRELEASED_LABEL = "Unreleased"
 RELEASES_DIR = ROOT / "releases"
 BUILD_DIR = ROOT / "build" / "pyinstaller"
 DIST_DIR = ROOT / "build" / "dist"
 EXE_NAME = "PriceLens.exe"
 DIST_NAME = "PriceLens"
-RUNTIME_DATA = ("config.json", "cache", "assets")
+RUNTIME_DATA = ("config.json", "cache", "assets", CHANGELOG_FILE.name)
 DEFAULT_UPDATE_REPO = "dzaruman/PriceLens"
 ZIP_EXCLUDED = ("overlay.log", "update.log", ".update", "debug")
 
@@ -42,6 +45,71 @@ def write_version(version: str, path: Path = VERSION_FILE) -> None:
 def bump_patch(version: str) -> str:
     major, minor, patch = (int(part) for part in version.split("."))
     return f"{major}.{minor}.{patch + 1}"
+
+
+_CHANGELOG_HEADING_RE = re.compile(r"^## \[(?P<label>[^\]]+)\]")
+
+
+def _section_bounds(lines: list[str], label: str) -> tuple[int, int] | None:
+    """Индексы строки заголовка секции и следующего заголовка (или конца файла)."""
+    start = None
+    for index, line in enumerate(lines):
+        match = _CHANGELOG_HEADING_RE.match(line)
+        if not match:
+            continue
+        if start is not None:
+            return start, index
+        if match.group("label") == label:
+            start = index
+    if start is None:
+        return None
+    return start, len(lines)
+
+
+def _section_body(lines: list[str], start: int, end: int) -> list[str]:
+    body = list(lines[start + 1:end])
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    return body
+
+
+def move_unreleased_to_version(version: str, date_str: str, path: Path = CHANGELOG_FILE) -> bool:
+    """Перенести содержимое раздела Unreleased в раздел новой версии.
+
+    Возвращает False, если changelog отсутствует или раздел Unreleased пуст.
+    """
+    path = Path(path)
+    if not path.exists():
+        return False
+    lines = path.read_text(encoding="utf-8").splitlines()
+    bounds = _section_bounds(lines, UNRELEASED_LABEL)
+    if bounds is None:
+        return False
+    start, end = bounds
+    body = _section_body(lines, start, end)
+    if not body:
+        return False
+    if _section_bounds(lines, version) is not None:
+        raise ValueError(f"Раздел версии {version} уже есть в {path}")
+    block = ["", f"## [{version}] - {date_str}", ""] + body + [""]
+    updated = lines[:start + 1] + block + lines[end:]
+    path.write_text("\n".join(updated).rstrip("\n") + "\n", encoding="utf-8")
+    return True
+
+
+def changelog_notes(version: str, path: Path = CHANGELOG_FILE) -> str:
+    """Текст раздела changelog для версии (для описания GitHub-релиза)."""
+    path = Path(path)
+    if not path.exists():
+        return ""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    bounds = _section_bounds(lines, version)
+    if bounds is None:
+        return ""
+    start, end = bounds
+    return "\n".join(_section_body(lines, start, end))
 
 
 def _run(cmd: list[str]) -> int:
@@ -89,8 +157,14 @@ def create_release_zip(release_dir: Path, zip_path: Path) -> Path:
     return zip_path
 
 
-def publish_github_release(version: str, zip_path: Path, repo: str = DEFAULT_UPDATE_REPO) -> int:
+def publish_github_release(
+    version: str,
+    zip_path: Path,
+    repo: str = DEFAULT_UPDATE_REPO,
+    notes: str | None = None,
+) -> int:
     tag = f"v{version}"
+    body = (notes or "").strip() or f"PriceLens v{version}"
     view = subprocess.run(
         ["gh", "release", "view", tag, "--repo", repo],
         cwd=str(ROOT),
@@ -98,7 +172,10 @@ def publish_github_release(version: str, zip_path: Path, repo: str = DEFAULT_UPD
         text=True,
     )
     if view.returncode == 0:
-        return _run(["gh", "release", "upload", tag, str(zip_path), "--repo", repo, "--clobber"])
+        rc = _run(["gh", "release", "upload", tag, str(zip_path), "--repo", repo, "--clobber"])
+        if rc != 0:
+            return rc
+        return _run(["gh", "release", "edit", tag, "--repo", repo, "--notes", body])
     return _run(
         [
             "gh",
@@ -111,7 +188,7 @@ def publish_github_release(version: str, zip_path: Path, repo: str = DEFAULT_UPD
             "--title",
             f"PriceLens v{version}",
             "--notes",
-            f"PriceLens v{version}",
+            body,
             "--latest",
         ]
     )
@@ -120,13 +197,25 @@ def publish_github_release(version: str, zip_path: Path, repo: str = DEFAULT_UPD
 def build(bump: bool = True, publish: bool = False, repo: str = DEFAULT_UPDATE_REPO) -> int:
     current = read_version()
     version = bump_patch(current) if bump else current
+    changelog_before = None
     if bump:
         write_version(version)
+        changelog_before = CHANGELOG_FILE.read_text(encoding="utf-8") if CHANGELOG_FILE.exists() else None
+        if move_unreleased_to_version(version, date.today().isoformat()):
+            print(f"CHANGELOG.md: раздел Unreleased перенесён в v{version}", flush=True)
+        else:
+            print(f"CHANGELOG.md: раздел Unreleased пуст — v{version} без описания изменений.", flush=True)
         print(f"Версия: {current} -> {version}", flush=True)
 
+    def rollback() -> None:
+        if not bump:
+            return
+        write_version(current)
+        if changelog_before is not None:
+            CHANGELOG_FILE.write_text(changelog_before, encoding="utf-8")
+
     if _run([sys.executable, "-m", "pytest", "tests", "-q"]) != 0:
-        if bump:
-            write_version(current)
+        rollback()
         print("Тесты не прошли — сборка отменена, версия возвращена.", file=sys.stderr)
         return 1
 
@@ -164,8 +253,7 @@ def build(bump: bool = True, publish: bool = False, repo: str = DEFAULT_UPDATE_R
     built_dir = DIST_DIR / DIST_NAME
     built_exe = built_dir / EXE_NAME
     if rc != 0 or not built_exe.exists():
-        if bump:
-            write_version(current)
+        rollback()
         print("PyInstaller завершился с ошибкой — версия возвращена.", file=sys.stderr)
         return 1
 
@@ -198,9 +286,10 @@ def build(bump: bool = True, publish: bool = False, repo: str = DEFAULT_UPDATE_R
         f"переносимые данные: {', '.join(copied_runtime) or 'нет'}; {root_note}",
         flush=True,
     )
+    notes = changelog_notes(version)
     if publish:
         print(f"Публикую v{version} в {repo}...", flush=True)
-        rc = publish_github_release(version, zip_path, repo)
+        rc = publish_github_release(version, zip_path, repo, notes=notes)
         if rc != 0:
             print("Публикация релиза не удалась.", file=sys.stderr)
             return rc

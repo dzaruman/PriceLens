@@ -21,6 +21,8 @@ DEFAULTS = {
     "title_box": [0.06, 0.02, 0.88, 0.12],
     "icon_box": None,
     "overlay_offset": [18, 20],
+    "scan_mode": "hotkey",
+    "scan_hotkey": "F8",
     "debug": False,
     "update_enabled": True,
     "update_repo": "dzaruman/PriceLens",
@@ -37,3 +39,14 @@ def load_config(path: str | Path) -> dict:
     if not isinstance(data, dict):
         return copy.deepcopy(DEFAULTS)
     return {**copy.deepcopy(DEFAULTS), **data}
+
+
+def save_config(path: str | Path, data: dict) -> bool:
+    try:
+        target = Path(path)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(target)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
