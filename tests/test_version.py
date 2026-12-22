@@ -42,6 +42,7 @@ def test_copy_runtime_data_makes_release_self_contained(tmp_path):
     (src / "assets").mkdir()
     (src / "config.json").write_text('{"league": "Test"}', encoding="utf-8")
     (src / "cache" / "ru_names.json").write_text('{"items": {}}', encoding="utf-8")
+    (src / "cache" / "zh_names.json").write_text('{"items": {}}', encoding="utf-8")
     (src / "assets" / "app.png").write_bytes(b"png")
 
     release = tmp_path / "release"
@@ -53,6 +54,7 @@ def test_copy_runtime_data_makes_release_self_contained(tmp_path):
     assert copied == ["config.json", "cache", "assets"]
     assert (release / "config.json").read_text(encoding="utf-8") == '{"league": "Test"}'
     assert (release / "cache" / "ru_names.json").exists()
+    assert not (release / "cache" / "zh_names.json").exists()
     assert not (release / "cache" / "stale.json").exists()
     assert (release / "assets" / "app.png").read_bytes() == b"png"
 
@@ -66,6 +68,7 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
     (release / "_internal" / "data.bin").write_bytes(b"data")
     (release / "assets" / "app.png").write_bytes(b"png")
     (release / "cache" / "ru_names.json").write_text('{"items": {}}', encoding="utf-8")
+    (release / "cache" / "zh_names.json").write_text('{"items": {}}', encoding="utf-8")
     (release / "cache" / "prices.json").write_text("{}", encoding="utf-8")
     (release / "cache" / "etags.json").write_text("{}", encoding="utf-8")
     (release / "cache" / "icons" / "alch.webp").write_bytes(b"icon")
@@ -122,10 +125,14 @@ def test_move_unreleased_returns_false_when_empty_or_missing(tmp_path):
     assert build_release.changelog_notes("9.9.9", path) == ""
 
 
-def test_project_changelog_has_unreleased_section():
+def test_project_changelog_lists_changes_without_versions():
     changelog = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
     assert changelog.exists()
-    assert "## [Unreleased]" in changelog.read_text(encoding="utf-8")
+    text = changelog.read_text(encoding="utf-8")
+    assert "## Все изменения" in text
+    assert not [line for line in text.splitlines() if line.startswith("## [")]
+    assert "## [0.1." not in text
+    assert build_release.changelog_notes("0.1.68", changelog).startswith("- ")
 
 
 def test_publish_github_release_creates_or_uploads(monkeypatch, tmp_path):

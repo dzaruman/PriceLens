@@ -126,10 +126,11 @@ def _coerce_icon(icon):
 
 
 UPDATED_PRICE_PREFIX = "Прайс обновлен"
+UPDATED_PRICE_PREFIXES = (UPDATED_PRICE_PREFIX, "Prices updated", "價格已更新")
 
 
 def footer_row_color(text: str, index: int):
-    if index == 0 or str(text).startswith(UPDATED_PRICE_PREFIX):
+    if index == 0 or str(text).startswith(UPDATED_PRICE_PREFIXES):
         return DETAIL_FG
     return LINK_FG
 
@@ -369,9 +370,14 @@ def compute_position(
     return int(x), int(y)
 
 
-def format_title(name_en: str | None, name_ru: str | None) -> str:
+def format_title(name_en: str | None, name_ru: str | None, language: str | None = None) -> str:
     en = (name_en or "").strip()
     ru = (name_ru or "").strip()
+    lang = str(language or "").strip().lower()
+    if lang == "en":
+        return en or ru
+    if lang == "ru":
+        return ru or en
     if en and ru and en != ru:
         return f"{en}\n{ru}"
     return ru or en

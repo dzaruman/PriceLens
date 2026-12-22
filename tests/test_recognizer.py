@@ -4,7 +4,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from pricelens.dictionary import Dictionary
-from pricelens.recognizer import icon_similarity, identify_title, ocr_text
+from pricelens.recognizer import icon_similarity, identify_title, ocr_text, resolve_ocr_language
 
 
 def _circle(color, shape=120):
@@ -52,6 +52,23 @@ def test_identify_ambiguous_uses_icon(tmp_path):
 from winrt.windows.media.ocr import OcrEngine
 
 HAS_RU_OCR = any(l.language_tag == "ru" for l in OcrEngine.available_recognizer_languages)
+HAS_EN_OCR = any(l.language_tag.lower().startswith("en") for l in OcrEngine.available_recognizer_languages)
+
+
+def test_resolve_ocr_language_matches_available_tag():
+    available = ["en-US", "ru"]
+    assert resolve_ocr_language("en", available) == "en-US"
+    assert resolve_ocr_language("en-US", available) == "en-US"
+    assert resolve_ocr_language("ru", available) == "ru"
+    assert resolve_ocr_language("de", available) == "de"
+    assert resolve_ocr_language("ru", []) == "ru"
+
+
+def test_resolve_ocr_language_prefers_traditional_chinese():
+    available = ["en-US", "ru", "zh-Hans-CN", "zh-Hant-TW"]
+    assert resolve_ocr_language("zh", available) == "zh-Hant-TW"
+    assert resolve_ocr_language("zh", ["zh-Hans-CN"]) == "zh"
+    assert resolve_ocr_language("zh", ["zh-TW"]) == "zh-TW"
 
 
 @pytest.mark.skipif(not HAS_RU_OCR, reason="Windows OCR ru недоступен")
@@ -61,3 +78,12 @@ def test_ocr_reads_russian_text():
     font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 40)
     draw.text((20, 20), "Божественная сфера", fill="black", font=font)
     assert "божественн" in ocr_text(img).lower()
+
+
+@pytest.mark.skipif(not HAS_EN_OCR, reason="Windows OCR en недоступен")
+def test_ocr_reads_english_text():
+    img = Image.new("RGB", (900, 90), "white")
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 40)
+    draw.text((20, 20), "Divine Orb", fill="black", font=font)
+    assert "divine" in ocr_text(img, language="en").lower()

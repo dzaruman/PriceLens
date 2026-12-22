@@ -1,11 +1,13 @@
 import time
 
 from pricelens.settings_window import (
+    GAME_LANGUAGE_OPTIONS,
     PANEL_H,
     PANEL_W,
     TABS,
     format_fetched_at,
     interval_text,
+    league_options,
     render_background,
     update_button_action,
 )
@@ -52,6 +54,44 @@ def test_render_background_matches_panel_size_and_transparency():
 def test_render_background_scales():
     image = render_background("0.1.32", 1.25)
     assert image.size == (round(PANEL_W * 1.25), round(PANEL_H * 1.25))
+
+
+def test_game_language_options_hide_chinese():
+    assert GAME_LANGUAGE_OPTIONS == (("ru", "Русский"), ("en", "English"))
+
+
+def test_league_options_uses_fetched_leagues_and_keeps_current():
+    state = {
+        "league": "HC Conquerors of Wraeclast",
+        "leagues": [
+            {"id": "Conquerors of Wraeclast", "name": "Conquerors of Wraeclast"},
+            {"id": "Standard", "name": "Standard"},
+            {"id": "Standard", "name": "Duplicate"},
+            {"id": "", "name": "Bad"},
+            "garbage",
+        ],
+    }
+    assert league_options(state) == [
+        ("Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("Standard", "Standard"),
+        ("HC Conquerors of Wraeclast", "HC Conquerors of Wraeclast"),
+        ("Hardcore", "Hardcore"),
+        ("Early Access", "Early Access"),
+    ]
+
+
+def test_league_options_falls_back_without_network_list():
+    assert league_options({"league": "Conquerors of Wraeclast"}) == [
+        ("Conquerors of Wraeclast", "Conquerors of Wraeclast"),
+        ("Standard", "Standard"),
+        ("Hardcore", "Hardcore"),
+        ("Early Access", "Early Access"),
+    ]
+    assert league_options({"league": "", "leagues": []}) == [
+        ("Standard", "Standard"),
+        ("Hardcore", "Hardcore"),
+        ("Early Access", "Early Access"),
+    ]
 
 
 def test_update_button_action_offer_install_when_update_available():

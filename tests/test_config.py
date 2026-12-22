@@ -1,5 +1,13 @@
 import json
-from pricelens.config import DEFAULTS, SCAN_MODES, load_config, migrate_scan_mode, save_config
+from pricelens.config import (
+    DEFAULTS,
+    GAME_LANGUAGES,
+    SCAN_MODES,
+    load_config,
+    migrate_game_language,
+    migrate_scan_mode,
+    save_config,
+)
 
 
 def test_missing_file_returns_defaults(tmp_path):
@@ -39,6 +47,24 @@ def test_corrupt_file_returns_defaults(tmp_path):
 def test_defaults_include_scan_settings():
     assert DEFAULTS["scan_mode"] == "hotkey"
     assert DEFAULTS["scan_hotkey"] == "Ctrl+F"
+    assert DEFAULTS["mod_scan_hotkey"] == "Ctrl+Alt+F"
+    assert DEFAULTS["trade_cache_minutes"] == 10
+    assert DEFAULTS["trade_poesessid"] == ""
+
+
+def test_defaults_include_game_language():
+    assert DEFAULTS["game_language"] == "ru"
+    assert GAME_LANGUAGES == ("ru", "en")
+
+
+def test_migrate_game_language_hides_chinese():
+    assert migrate_game_language({"game_language": "zh"}) is True
+    assert migrate_game_language({"game_language": "en"}) is False
+    assert migrate_game_language({"game_language": "ru"}) is False
+    assert migrate_game_language({"game_language": "xx"}) is True
+    cfg = {"game_language": "zh"}
+    migrate_game_language(cfg)
+    assert cfg["game_language"] == "ru"
 
 
 def test_only_manual_scan_mode_is_allowed():

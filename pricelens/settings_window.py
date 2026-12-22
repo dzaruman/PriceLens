@@ -53,6 +53,31 @@ C_ERR = "#c98c6a"
 C_DARK = "#080d12"
 
 GITHUB_URL = "https://github.com/dzaruman/PriceLens"
+FALLBACK_LEAGUES = ("Standard", "Hardcore", "Early Access")
+GAME_LANGUAGE_OPTIONS = (("ru", "Русский"), ("en", "English"))
+
+
+def league_options(state: dict) -> list[tuple[str, str]]:
+    options: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(league_id, label=None) -> None:
+        league_id = str(league_id or "").strip()
+        if not league_id or league_id in seen:
+            return
+        seen.add(league_id)
+        name = str(label or "").strip() or league_id
+        options.append((league_id, name))
+
+    raw = state.get("leagues") if isinstance(state, dict) else None
+    if isinstance(raw, list):
+        for entry in raw:
+            if isinstance(entry, dict):
+                add(entry.get("id"), entry.get("name"))
+    add((state or {}).get("league"))
+    for name in FALLBACK_LEAGUES:
+        add(name)
+    return options
 
 
 def _plural(n: int, one: str, few: str, many: str) -> str:
@@ -274,6 +299,9 @@ class SettingsWindow:
         parent,
         get_state,
         on_hotkey_change=None,
+        on_mod_hotkey_change=None,
+        on_game_language_change=None,
+        on_league_change=None,
         on_refresh_prices=None,
         on_check_updates=None,
         on_apply_update=None,
@@ -290,6 +318,9 @@ class SettingsWindow:
         self._parent = parent
         self._get_state = get_state
         self._on_hotkey_change = on_hotkey_change
+        self._on_mod_hotkey_change = on_mod_hotkey_change
+        self._on_game_language_change = on_game_language_change
+        self._on_league_change = on_league_change
         self._on_refresh_prices = on_refresh_prices
         self._on_check_updates = on_check_updates
         self._on_apply_update = on_apply_update
@@ -311,10 +342,13 @@ class SettingsWindow:
 
         self._tab = "scan"
         self._recording = False
+        self._recording_target = None
+        self._message_target = "scan"
         self._mouse_armed = False
         self._mouse_job = None
         self._message = ""
         self._refreshing = False
+        self._league_open = False
         self._regions: list[tuple[float, float, float, float, object]] = []
         self._drag = None
         self._hover_regions = None
@@ -541,11 +575,17 @@ class SettingsWindow:
         return (
             self._tab,
             self._recording,
+            self._recording_target,
             self._message,
+            self._message_target,
             self._refreshing,
+            self._league_open,
+            tuple(league_options(state)),
             state.get("mode"),
             state.get("hotkey"),
+            state.get("mod_hotkey"),
             state.get("league"),
+            state.get("game_language"),
             state.get("fetched_at"),
             state.get("refresh_minutes"),
             state.get("updates_enabled"),
@@ -583,6 +623,7 @@ class SettingsWindow:
     def _select_tab(self, key: str) -> None:
         if self._recording:
             self._cancel_recording()
+        self._league_open = False
         self._tab = key
         self._message = ""
         self._safe_render()
@@ -595,15 +636,16 @@ class SettingsWindow:
         self._line(x0 + 176, 99, x1, 99, C_SEP)
 
         self._text(x0, 114, "Сканировать под курсором", "Segoe UI", 12.5, C_BODY)
-        if self._message:
+        recording_scan = self._recording and self._recording_target == "scan"
+        if self._message and self._message_target == "scan":
             hint_text, hint_color = self._message, C_ERR
-        elif self._recording:
+        elif recording_scan:
             hint_text, hint_color = "Нажмите клавишу/кнопку · Esc — отмена", C_GOLD_BRIGHT
         else:
             hint_text, hint_color = "Запуск выбранной клавишей/кнопкой", C_MUTED
         self._text(x0, 134, hint_text, "Segoe UI", 10, hint_color)
 
-        if self._recording:
+        if recording_scan:
             kx0, kx1 = x1 - 190, x1
             key_label = "Нажмите кнопку…"
             key_family, key_size, key_weight, key_color = "Segoe UI", 10.5, "bold", C_GOLD_BRIGHT
@@ -619,7 +661,7 @@ class SettingsWindow:
             ky1,
             4,
             fill=C_DARK,
-            outline=C_GOLD_BRIGHT if self._recording else C_GOLD,
+            outline=C_GOLD_BRIGHT if recording_scan else C_GOLD,
             width=1.5,
         )
         self._text(
@@ -632,7 +674,7 @@ class SettingsWindow:
             anchor="center",
             weight=key_weight,
         )
-        self._region(kx0, ky0, kx1, ky1, self._toggle_recording)
+        self._region(kx0, ky0, kx1, ky1, lambda: self._toggle_recording("scan"))
 
         self._line(x0, 156, x1, 156, C_SEP)
 
@@ -652,24 +694,90 @@ class SettingsWindow:
             anchor="center",
         )
 
-        self._line(x0, 208, x1, 208, C_SEP)
+        self._line(x0, 210, x1, 210, C_SEP)
 
-        self._text(x0, 218, "Проверять обновления", "Segoe UI", 12.5, C_BODY)
-        check_min = state.get("update_check_minutes", 60)
-        try:
-            check_value = int(float(check_min))
-        except (TypeError, ValueError):
-            check_value = 60
-        check_word = _plural(check_value, "минуту", "минуты", "минут")
+        self._text(x0, 220, "Язык игры", "Segoe UI", 12.5, C_BODY)
         self._text(
             x0,
-            238,
-            f"При запуске и раз в {check_value} {check_word}",
+            240,
+            "Язык названий предметов в клиенте",
             "Segoe UI",
             10,
             C_MUTED,
+            width=215,
         )
-        self._draw_toggle(543, 226, bool(state.get("updates_enabled", True)), self._toggle_updates)
+        language = state.get("game_language") or "ru"
+        pill_w = 58
+        gap = 4
+        options = GAME_LANGUAGE_OPTIONS
+        lx0 = x1 - (pill_w * len(options) + gap * (len(options) - 1))
+        for index, (code, label) in enumerate(options):
+            bx0 = lx0 + index * (pill_w + gap)
+            bx1 = bx0 + pill_w
+            active = code == language
+            self._poly(
+                bx0,
+                224,
+                bx1,
+                252,
+                3,
+                fill="#1c170d" if active else C_DARK,
+                outline=C_GOLD_BRIGHT if active else C_CARD_LINE,
+                width=1.2 if active else 1.0,
+            )
+            self._text(
+                (bx0 + bx1) / 2.0,
+                238,
+                label,
+                "Segoe UI",
+                10.5,
+                C_GOLD_BRIGHT if active else C_BODY,
+                anchor="center",
+                weight="bold" if active else "normal",
+            )
+            self._region(bx0, 224, bx1, 252, lambda c=code: self._set_game_language(c))
+
+        self._line(x0, 266, x1, 266, C_SEP)
+        self._text(x0, 276, "Прайс-чек модов", "Segoe UI", 12.5, C_BODY)
+        recording_mod = self._recording and self._recording_target == "mod"
+        if self._message and self._message_target == "mod":
+            mod_hint, mod_hint_color = self._message, C_ERR
+        elif recording_mod:
+            mod_hint, mod_hint_color = "Нажмите клавишу/кнопку · Esc — отмена", C_GOLD_BRIGHT
+        else:
+            mod_hint, mod_hint_color = "Открывает выбор модов и ищет цену по trade2", C_MUTED
+        self._text(x0, 296, mod_hint, "Segoe UI", 10, mod_hint_color, width=225)
+        mod_hotkey = display_hotkey(state.get("mod_hotkey") or "Ctrl+Alt+F")
+        if recording_mod:
+            mx0, mx1 = x1 - 190, x1
+            mod_label = "Нажмите кнопку…"
+            mod_family, mod_size, mod_weight, mod_color = "Segoe UI", 10.5, "bold", C_GOLD_BRIGHT
+        else:
+            mx0, mx1 = x1 - 170, x1
+            mod_label = mod_hotkey
+            mod_family, mod_size, mod_weight, mod_color = "Palatino Linotype", 12.5, "bold", C_TEXT
+        my0, my1 = 272, 306
+        self._poly(
+            mx0,
+            my0,
+            mx1,
+            my1,
+            4,
+            fill=C_DARK,
+            outline=C_GOLD_BRIGHT if recording_mod else C_GOLD,
+            width=1.5,
+        )
+        self._text(
+            (mx0 + mx1) / 2.0,
+            (my0 + my1) / 2.0,
+            mod_label,
+            mod_family,
+            mod_size,
+            mod_color,
+            anchor="center",
+            weight=mod_weight,
+        )
+        self._region(mx0, my0, mx1, my1, lambda: self._toggle_recording("mod"))
 
     def _draw_toggle(self, x0, y0, on: bool, callback) -> None:
         w, h = 40, 19
@@ -694,6 +802,16 @@ class SettingsWindow:
         )
         self._region(x0 - 8, y0 - 8, x0 + w + 6, y0 + h + 8, callback)
 
+    def _set_game_language(self, language: str) -> None:
+        if self._recording:
+            self._cancel_recording()
+        if self._on_game_language_change is not None:
+            try:
+                self._on_game_language_change(language)
+            except Exception:
+                pass
+        self._safe_render()
+
     def _toggle_updates(self) -> None:
         if self._recording:
             self._cancel_recording()
@@ -706,12 +824,16 @@ class SettingsWindow:
                 pass
         self._safe_render()
 
-    def _toggle_recording(self) -> None:
-        if self._recording:
+    def _toggle_recording(self, target: str = "scan") -> None:
+        if self._recording and self._recording_target == target:
             self._cancel_recording()
             self._safe_render()
             return
+        if self._recording:
+            self._cancel_recording()
         self._recording = True
+        self._recording_target = target
+        self._message_target = target
         self._mouse_armed = False
         self._message = ""
         self._safe_render()
@@ -723,6 +845,7 @@ class SettingsWindow:
 
     def _cancel_recording(self) -> None:
         self._recording = False
+        self._recording_target = None
         self._mouse_armed = False
         self._message = ""
         if self._mouse_job is not None:
@@ -757,7 +880,9 @@ class SettingsWindow:
         self._schedule_mouse_poll()
 
     def _finish_recording(self, spec: str | None) -> None:
+        target = self._recording_target or "scan"
         self._recording = False
+        self._recording_target = None
         self._mouse_armed = False
         self._message = ""
         if self._mouse_job is not None:
@@ -766,9 +891,10 @@ class SettingsWindow:
             except Exception:
                 pass
             self._mouse_job = None
-        if spec and self._on_hotkey_change is not None:
+        callback = self._on_mod_hotkey_change if target == "mod" else self._on_hotkey_change
+        if spec and callback is not None:
             try:
-                self._on_hotkey_change(spec)
+                callback(spec)
             except Exception:
                 pass
         self._safe_render()
@@ -776,6 +902,10 @@ class SettingsWindow:
     def _on_key(self, event):
         if not self._recording:
             if event.keysym == "Escape":
+                if self._league_open:
+                    self._league_open = False
+                    self._safe_render()
+                    return "break"
                 self.close()
                 return "break"
             return None
@@ -792,6 +922,7 @@ class SettingsWindow:
                 self._message = ""
             else:
                 self._message = "Нужна F1–F24, спецклавиша или Ctrl/Alt/Shift+клавиша"
+                self._message_target = self._recording_target or "scan"
             self._safe_render()
             return "break"
         self._finish_recording(spec)
@@ -814,7 +945,7 @@ class SettingsWindow:
             11,
             C_MUTED,
         )
-        self._info_row(150, "Лига", state.get("league") or "—")
+        self._draw_league_row(state)
         self._info_row(198, "Последнее обновление", format_fetched_at(state.get("fetched_at")))
         self._info_row(246, "Автообновление", interval_text(state.get("refresh_minutes", 10)))
         self._info_row(294, "Источник цен", "poe.ninja")
@@ -825,6 +956,93 @@ class SettingsWindow:
             self._text(175, 398, "Запрос отправлен — цены обновятся в фоне", "Segoe UI", 10, C_GOLD_BRIGHT)
         else:
             self._text(175, 398, "Курс и время появятся после ответа poe.ninja", "Segoe UI", 10, C_MUTED)
+        if self._league_open:
+            self._draw_league_dropdown(state)
+
+    def _draw_league_row(self, state: dict) -> None:
+        x0, x1 = 175, 583
+        y0, y1 = 146, 180
+        fx0 = x1 - 268
+        current = str(state.get("league") or "") or "—"
+        self._text(x0, 155, "Лига", "Segoe UI", 12.5, C_BODY)
+        self._poly(
+            fx0,
+            y0,
+            x1,
+            y1,
+            3,
+            fill=C_CARD_SEL if self._league_open else C_DARK,
+            outline=C_GOLD_BRIGHT if self._league_open else C_GOLD,
+            width=1.2 if self._league_open else 1.0,
+        )
+        self._text(
+            fx0 + 10,
+            (y0 + y1) / 2.0,
+            current,
+            "Segoe UI",
+            10.5,
+            C_TEXT,
+            anchor="w",
+            width=225,
+        )
+        self._text(
+            x1 - 10,
+            (y0 + y1) / 2.0,
+            "▴" if self._league_open else "▾",
+            "Segoe UI",
+            10,
+            C_GOLD_BRIGHT if self._league_open else C_MUTED,
+            anchor="e",
+        )
+        self._region(fx0, y0, x1, y1, self._toggle_league)
+        self._line(x0, y1, x1, y1, C_SEP)
+
+    def _draw_league_dropdown(self, state: dict) -> None:
+        x0, x1 = 175, 583
+        fx0 = x1 - 268
+        options = league_options(state)
+        current = state.get("league")
+        row_h = 26
+        top = 184
+        bottom = top + len(options) * row_h + 4
+        self._poly(fx0 - 2, top, x1 + 2, bottom, 3, fill=C_CARD, outline=C_GOLD_BRIGHT, width=1.2)
+        for index, (league_id, label) in enumerate(options):
+            ry0 = top + 2 + index * row_h
+            ry1 = ry0 + row_h
+            active = league_id == current
+            if active:
+                self._diamond(fx0 + 8, (ry0 + ry1) / 2.0, 2.6, fill=C_GOLD_BRIGHT)
+            self._text(
+                fx0 + 18,
+                (ry0 + ry1) / 2.0,
+                label,
+                "Segoe UI",
+                10.5,
+                C_GOLD_BRIGHT if active else C_BODY,
+                anchor="w",
+                weight="bold" if active else "normal",
+                width=225,
+            )
+            self._region(fx0, ry0, x1, ry1, lambda lid=league_id: self._choose_league(lid))
+
+    def _toggle_league(self) -> None:
+        if self._recording:
+            self._cancel_recording()
+        self._league_open = not self._league_open
+        self._safe_render()
+
+    def _choose_league(self, league_id: str) -> None:
+        self._league_open = False
+        state = self._state()
+        if league_id == state.get("league"):
+            self._safe_render()
+            return
+        if self._on_league_change is not None:
+            try:
+                self._on_league_change(league_id)
+            except Exception:
+                pass
+        self._safe_render()
 
     def _refresh_prices(self) -> None:
         if self._refreshing:
@@ -963,7 +1181,8 @@ class SettingsWindow:
                 tags = ("version", "first") if index == 0 else ("version",)
                 text.insert("end", format_version_heading(entry) + "\n", tags)
                 for group in entry["groups"]:
-                    text.insert("end", group["title"] + "\n", "group")
+                    if group["title"]:
+                        text.insert("end", group["title"] + "\n", "group")
                     for item in group["items"]:
                         text.insert("end", f"• {item}\n", "item")
         text.configure(state="disabled")

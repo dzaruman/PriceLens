@@ -8,18 +8,58 @@ from PIL import Image
 _ENGINES: dict[str, object] = {}
 
 
+def resolve_ocr_language(language: str, available=None) -> str:
+    code = (language or "").strip()
+    if not code:
+        return language
+    if available is None:
+        try:
+            from winrt.windows.media.ocr import OcrEngine
+
+            available = [l.language_tag for l in OcrEngine.available_recognizer_languages]
+        except Exception:
+            available = []
+    tags = [str(tag) for tag in available if tag]
+    lowered = {tag.lower(): tag for tag in tags}
+    normalized = code.lower()
+    if normalized in lowered:
+        return lowered[normalized]
+    if normalized in ("zh", "zh-hant", "zh-tw", "zh-hk") or normalized.startswith("zh-hant"):
+        for prefix in ("zh-hant", "zh-tw", "zh-hk"):
+            for tag in tags:
+                low = tag.lower()
+                if low == prefix or low.startswith(prefix + "-"):
+                    return tag
+        return language
+    if normalized in ("zh-hans", "zh-cn", "zh-sg") or normalized.startswith("zh-hans"):
+        for prefix in ("zh-hans", "zh-cn", "zh-sg"):
+            for tag in tags:
+                low = tag.lower()
+                if low == prefix or low.startswith(prefix + "-"):
+                    return tag
+        return language
+    base = code.lower().split("-")[0]
+    if base == "zh":
+        return language
+    for tag in tags:
+        if tag.lower().split("-")[0] == base:
+            return tag
+    return language
+
+
 def _get_engine(language: str):
-    if language in _ENGINES:
-        return _ENGINES[language]
+    tag = resolve_ocr_language(language)
+    if tag in _ENGINES:
+        return _ENGINES[tag]
     engine = None
     try:
         from winrt.windows.globalization import Language
         from winrt.windows.media.ocr import OcrEngine
 
-        engine = OcrEngine.try_create_from_language(Language(language))
+        engine = OcrEngine.try_create_from_language(Language(tag))
     except Exception:
         engine = None
-    _ENGINES[language] = engine
+    _ENGINES[tag] = engine
     return engine
 
 

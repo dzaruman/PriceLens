@@ -572,9 +572,10 @@ def hotkey_error_text(code: int) -> str:
 
 
 class HotkeyListener:
-    def __init__(self, on_press=None, on_error=None) -> None:
+    def __init__(self, on_press=None, on_error=None, hotkey_id: int = HOTKEY_ID) -> None:
         self._on_press = on_press
         self._on_error = on_error
+        self._hotkey_id = int(hotkey_id)
         self._lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._stop: threading.Event | None = None
@@ -669,7 +670,7 @@ class HotkeyListener:
             if stop.is_set():
                 ready.set()
                 return
-            if not user32.RegisterHotKey(None, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk):
+            if not user32.RegisterHotKey(None, self._hotkey_id, modifiers | MOD_NOREPEAT, vk):
                 result["error"] = ctypes.get_last_error()
                 ready.set()
                 return
@@ -678,7 +679,7 @@ class HotkeyListener:
             ready.set()
             while not stop.is_set():
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                    if msg.message == WM_HOTKEY and int(msg.wParam) == HOTKEY_ID:
+                    if msg.message == WM_HOTKEY and int(msg.wParam) == self._hotkey_id:
                         callback = self._on_press
                         if callback is not None:
                             try:
@@ -695,7 +696,7 @@ class HotkeyListener:
         finally:
             if registered and user32 is not None:
                 try:
-                    user32.UnregisterHotKey(None, HOTKEY_ID)
+                    user32.UnregisterHotKey(None, self._hotkey_id)
                 except Exception:
                     pass
 

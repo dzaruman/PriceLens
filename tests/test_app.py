@@ -50,11 +50,43 @@ SNAP = {
 def test_price_engine_formats_items_and_skips_unknown_and_zero(tmp_path):
     eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
     eng.snapshot = SNAP
-    assert eng.price_text("divine") == "1.25 Divine Orb"
-    assert eng.price_text("chaos") == "1.22 Chaos Orb"
+    assert eng.price_text("divine") == "1.25 Божественная сфера"
+    assert eng.price_text("chaos") == "1.22 Сфера хаоса"
     assert eng.price_text("zero") is None
     assert eng.price_text("missing") is None
     assert eng.price_text(None) is None
+
+
+def test_price_engine_uses_selected_game_language(tmp_path):
+    ru = PriceEngine({"league": "L", "refresh_minutes": 10, "game_language": "ru"}, tmp_path)
+    en = PriceEngine({"league": "L", "refresh_minutes": 10, "game_language": "en"}, tmp_path)
+    ru.snapshot = SNAP
+    en.snapshot = SNAP
+    assert ru.price_text("divine") == "1.25 Божественная сфера"
+    assert en.price_text("divine") == "1.25 Divine Orb"
+    assert ru.plate_data()["links"][0] == "1 Божественная сфера = 24.42 Сферы хаоса"
+    assert en.plate_data()["links"][0] == "1 Divine Orb = 24.42 Chaos Orbs"
+    en.config["game_language"] = "ru"
+    assert en.price_text("divine") == "1.25 Божественная сфера"
+
+
+def test_price_engine_chinese_names_prices_and_plate(tmp_path):
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10, "game_language": "zh"}, tmp_path)
+    eng.snapshot = SNAP
+    eng.dictionary = Dictionary(
+        {"zarokhs-temporalis": "Ключ от Реликвария Зарока: Темпоралис"},
+        names_en={"divine": "Divine Orb"},
+        names_zh={"divine": "神聖石", "zarokhs-temporalis": "扎洛卡的聖物廳鑰匙：抗衡黑暗"},
+    )
+    assert eng.language() == "zh"
+    assert eng.price_text("divine") == "1.25 神聖石"
+    assert eng.price_text("chaos") == "1.22 混沌石"
+    assert eng.plate_text("divine") == "1.25 神聖石"
+    assert eng.plate_text("zarokhs-temporalis") == "未找到價格"
+    assert eng.name("divine") == "神聖石"
+    assert eng.name("chaos") == "Chaos Orb"
+    assert eng.name("zarokhs-temporalis") == "扎洛卡的聖物廳鑰匙：抗衡黑暗"
+    assert eng.plate_data()["links"][0] == "1 神聖石 = 24.42 混沌石"
 
 
 def test_price_engine_returns_english_name_and_combined_title(tmp_path):
@@ -105,11 +137,15 @@ def test_plate_text_returns_unknown_price_for_known_item_without_price(tmp_path)
     eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
     eng.snapshot = SNAP
     eng.dictionary = Dictionary({"zarokhs-temporalis": "Ключ от Реликвария Зарока: Темпоралис"})
-    assert eng.plate_text("divine") == "1.25 Divine Orb"
+    assert eng.plate_text("divine") == "1.25 Божественная сфера"
     assert eng.plate_text("zarokhs-temporalis") == "Цена не найдена"
     assert eng.plate_text("zero") == "Цена не найдена"
     assert eng.plate_text("missing") is None
     assert eng.plate_text(None) is None
+    eng.config["game_language"] = "en"
+    assert eng.plate_text("divine") == "1.25 Divine Orb"
+    assert eng.plate_text("zarokhs-temporalis") == "Price not found"
+    assert eng.plate_text("zero") == "Price not found"
 
 
 def test_cursor_moved_ignores_jitter_below_threshold():
@@ -582,6 +618,8 @@ def test_plate_links_appends_updated_time():
     assert format_updated_at("bad") == ""
     assert plate_links(["rate1", "rate2"], ts) == ["rate1", "rate2", 'Прайс обновлен - "12:40"']
     assert plate_links(["rate1"], 0) == ["rate1"]
+    assert plate_links(["rate1"], ts, "en") == ["rate1", 'Prices updated - "12:40"']
+    assert plate_links(["rate1"], ts, "zh") == ["rate1", '價格已更新 - "12:40"']
 
 
 def test_price_engine_refresh_now_bypasses_cache_and_updates_snapshot(tmp_path, monkeypatch):
@@ -613,6 +651,52 @@ def test_price_engine_refresh_now_returns_false_when_prices_not_updated(tmp_path
     eng.snapshot = old
     assert eng.refresh_now() is False
     assert eng.snapshot is old
+
+
+def test_price_engine_price_helpers_use_snapshot_rates(tmp_path):
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    eng.snapshot = {
+        "league": "L",
+        "fetched_at": 100.0,
+        "rates": {"chaos_per_div": 20.0, "exalted_per_div": 300.0},
+        "items": {},
+    }
+    assert eng.price_text_div(3.0) == "3 Божественная сфера"
+    assert eng.price_text_div(0.5) == "10 Сфера хаоса"
+    assert eng.price_currency_div(3.0) == "divine"
+    assert eng.price_currency_div(0.5) == "chaos"
+    assert eng.price_currency_div(0.01) == "exalted"
+    assert eng.price_currency_div(None) is None
+
+
+def test_price_engine_price_helpers_return_none_without_rates(tmp_path):
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    assert eng.price_text_div(1.0) is None
+    assert eng.price_currency_div(1.0) == "divine"
+
+
+def test_price_engine_set_league_resets_snapshot_and_updates_config(tmp_path):
+    cfg = {"league": "L", "refresh_minutes": 10}
+    eng = PriceEngine(cfg, tmp_path)
+    eng.snapshot = {
+        "league": "L",
+        "fetched_at": 100.0,
+        "rates": {"chaos_per_div": 24.0, "exalted_per_div": 300.0},
+        "items": {"a": {"id": "a", "price_div": 1.0}},
+    }
+    assert eng.set_league("Standard") is True
+    assert eng.league == "Standard"
+    assert cfg["league"] == "Standard"
+    assert eng.snapshot == {
+        "league": "Standard",
+        "fetched_at": 0.0,
+        "rates": {"chaos_per_div": 0.0, "exalted_per_div": 0.0},
+        "items": {},
+    }
+    assert eng.plate_data()["detail"] == "Standard"
+    assert eng.set_league("Standard") is False
+    assert eng.set_league("") is False
+    assert eng.set_league("  ") is False
 
 
 def test_update_tray_presentation_states():

@@ -50,6 +50,13 @@ def test_format_title_combines_english_and_russian_names():
     assert format_title("", "") == ""
 
 
+def test_format_title_uses_selected_language_with_fallback():
+    assert format_title("Orb of Chance", "Сфера удачи", "ru") == "Сфера удачи"
+    assert format_title("Orb of Chance", "Сфера удачи", "en") == "Orb of Chance"
+    assert format_title("Orb of Chance", None, "ru") == "Orb of Chance"
+    assert format_title(None, "Сфера удачи", "en") == "Сфера удачи"
+
+
 def test_cursor_position_places_plate_left_below_cursor_like_reference():
     assert compute_cursor_position((1280, 700), (180, 50), (0, 0, 2560, 1440)) == (1082, 720)
 
@@ -120,6 +127,8 @@ def test_updated_price_row_uses_same_color_as_version():
     assert footer_row_color("Conquerors of Wraeclast", 0) == DETAIL_FG
     assert footer_row_color("1 Божественная сфера = 27.23 Сферы хаоса", 1) == LINK_FG
     assert footer_row_color('Прайс обновлен - "02:09"', 3) == DETAIL_FG
+    assert footer_row_color('Prices updated - "02:09"', 3) == DETAIL_FG
+    assert footer_row_color('價格已更新 - "02:09"', 3) == DETAIL_FG
 
 
 def test_render_panel_draws_currency_icon_in_well():

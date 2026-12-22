@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 SCAN_MODES = ("hotkey",)
+GAME_LANGUAGES = ("ru", "en")
 
 DEFAULTS = {
     "league": "Conquerors of Wraeclast",
@@ -16,7 +17,7 @@ DEFAULTS = {
     "hide_distance": 24,
     "retry_ms": 100,
     "capture_size": [1500, 1000],
-    "ocr_language": "ru",
+    "game_language": "ru",
     "ocr_scale": 1.25,
     "ocr_scale_auto": True,
     "fuzzy_threshold": 0.88,
@@ -26,6 +27,9 @@ DEFAULTS = {
     "overlay_offset": [18, 20],
     "scan_mode": "hotkey",
     "scan_hotkey": "Ctrl+F",
+    "mod_scan_hotkey": "Ctrl+Alt+F",
+    "trade_cache_minutes": 10,
+    "trade_poesessid": "",
     "debug": False,
     "update_enabled": True,
     "update_repo": "dzaruman/PriceLens",
@@ -40,6 +44,15 @@ def migrate_scan_mode(cfg: dict) -> bool:
     if cfg.get("scan_mode") in SCAN_MODES:
         return False
     cfg["scan_mode"] = "hotkey"
+    return True
+
+
+def migrate_game_language(cfg: dict) -> bool:
+    if not isinstance(cfg, dict):
+        return False
+    if cfg.get("game_language") in GAME_LANGUAGES:
+        return False
+    cfg["game_language"] = "ru"
     return True
 
 

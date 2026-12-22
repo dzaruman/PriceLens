@@ -6,7 +6,19 @@ from pathlib import Path
 
 from PIL import Image
 
-from pricelens.config import load_config, migrate_scan_mode, save_config
+from pricelens.clipboard import fetch_item_text
+from pricelens.config import (
+    GAME_LANGUAGES,
+    load_config,
+    migrate_game_language,
+    migrate_scan_mode,
+    save_config,
+)
+from pricelens.item_text import parse_item_text
+from pricelens.mod_menu import ModMenuWindow, build_mod_options
+from pricelens.mod_pricing import ModPriceChecker, ModPriceResult
+from pricelens.mod_stats import BaseTypes, ModStats
+from pricelens.trade_query import build_query_plans
 from pricelens.dictionary import Dictionary
 from pricelens.hotkey import (
     HotkeyListener,
@@ -14,8 +26,8 @@ from pricelens.hotkey import (
     normalize_hotkey,
     parse_hotkey,
 )
-from pricelens.ninja_client import get_prices
-from pricelens.overlay import PriceOverlay, format_label, format_title
+from pricelens.ninja_client import fetch_leagues, get_prices
+from pricelens.overlay import PriceOverlay, format_label
 from pricelens.prices import format_price, price_links
 from pricelens.recognizer import ocr_lines
 from pricelens.screen import (
@@ -110,6 +122,16 @@ class PriceEngine:
         """Обновить цены немедленно, игнорируя возраст кэша."""
         return self._refresh(force=True)
 
+    def set_league(self, league: str) -> bool:
+        league = str(league or "").strip()
+        if not league or league == self.league:
+            return False
+        with self._lock:
+            self.league = league
+            self.config["league"] = league
+            self.snapshot = _empty_snapshot(league)
+        return True
+
     def _loop(self) -> None:
         interval = max(0.0, float(self.refresh_minutes or 0) * 60.0)
         while not self._stop.wait(interval):
@@ -153,11 +175,19 @@ class PriceEngine:
             return None
         return price_div, chaos_per_div, exalted_per_div
 
+    def language(self) -> str:
+        language = str(self.config.get("game_language") or "ru").strip().lower()
+        if language.startswith("en"):
+            return "en"
+        if language in ("zh", "zh-hans", "zh-cn", "zh-sg") or language.startswith("zh-hans") or language.startswith("zh-cn"):
+            return "zh"
+        return "ru"
+
     def price_text(self, item_id: str | None) -> str | None:
         parts = self._price_components(item_id)
         if parts is None:
             return None
-        return format_price(*parts)
+        return format_price(*parts, language=self.language())
 
     def price_currency(self, item_id: str | None) -> str | None:
         parts = self._price_components(item_id)
@@ -170,6 +200,22 @@ class PriceEngine:
             return "chaos"
         return "exalted"
 
+    def price_text_div(self, value_div: float | None) -> str | None:
+        parts = self.price_rates()
+        if parts[0] <= 0 or parts[1] <= 0:
+            return None
+        return format_price(value_div, parts[0], parts[1], language=self.language())
+
+    def price_currency_div(self, value_div: float | None) -> str | None:
+        if not value_div or value_div <= 0:
+            return None
+        chaos_per_div, _exalted_per_div = self.price_rates()
+        if round(value_div, 4) >= 1.0:
+            return "divine"
+        if chaos_per_div > 0 and round(value_div * chaos_per_div, 4) >= 1.0:
+            return "chaos"
+        return "exalted"
+
     def plate_text(self, item_id: str | None) -> str | None:
         """Цена для плашки; «Цена не найдена» для известного словарю предмета без цены в снимке."""
         price = self.price_text(item_id)
@@ -179,7 +225,25 @@ class PriceEngine:
             self.in_snapshot(item_id)
             or (self.dictionary is not None and item_id in getattr(self.dictionary, "names", {}))
         )
-        return "Цена не найдена" if known else None
+        if not known:
+            return None
+        lang = self.language()
+        if lang == "en":
+            return "Price not found"
+        if lang == "zh":
+            return "未找到價格"
+        return "Цена не найдена"
+
+    def price_rates(self) -> tuple[float, float]:
+        with self._lock:
+            snapshot = self.snapshot if isinstance(self.snapshot, dict) else {}
+        rates = snapshot.get("rates") if isinstance(snapshot.get("rates"), dict) else {}
+        try:
+            chaos = float(rates.get("chaos_per_div") or 0)
+            exalted = float(rates.get("exalted_per_div") or 0)
+        except (TypeError, ValueError):
+            return 0.0, 0.0
+        return chaos, exalted
 
     def plate_data(self) -> dict:
         with self._lock:
@@ -193,7 +257,11 @@ class PriceEngine:
             fetched_at = 0.0
         return {
             "detail": detail,
-            "links": price_links(rates.get("chaos_per_div"), rates.get("exalted_per_div")),
+            "links": price_links(
+                rates.get("chaos_per_div"),
+                rates.get("exalted_per_div"),
+                language=self.language(),
+            ),
             "fetched_at": fetched_at,
         }
 
@@ -228,6 +296,19 @@ class PriceEngine:
                 if name_en:
                     return name_en
         return None
+
+    def name_zh(self, item_id: str | None) -> str | None:
+        if not item_id or self.dictionary is None:
+            return None
+        return self.dictionary.name_zh(item_id)
+
+    def name(self, item_id: str | None, language: str | None = None) -> str | None:
+        lang = language or self.language()
+        if lang == "zh":
+            return self.name_zh(item_id) or self.name_en(item_id) or self.name_ru(item_id)
+        if lang == "en":
+            return self.name_en(item_id) or self.name_ru(item_id)
+        return self.name_ru(item_id) or self.name_en(item_id)
 
 
 def should_recognize(last_rect, last_time_ms, rect, now_ms, recheck_ms) -> bool:
@@ -683,7 +764,7 @@ def _load_dictionary(cache_dir: Path) -> Dictionary:
             file=sys.stderr,
         )
         return Dictionary({})
-    return Dictionary.from_files(ru_names, cache_dir / "aliases.json")
+    return Dictionary.from_files(ru_names, cache_dir / "aliases.json", cache_dir / "zh_names.json")
 
 
 def format_updated_at(fetched_at) -> str:
@@ -699,11 +780,18 @@ def format_updated_at(fetched_at) -> str:
         return ""
 
 
-def plate_links(links, fetched_at) -> list[str]:
+def plate_links(links, fetched_at, language: str = "ru") -> list[str]:
     out = list(links or [])
     updated = format_updated_at(fetched_at)
     if updated:
-        out.append(f'Прайс обновлен - "{updated}"')
+        code = str(language or "ru").strip().lower()
+        if code.startswith("en"):
+            prefix = "Prices updated"
+        elif code in ("zh", "zh-hans", "zh-cn", "zh-sg") or code.startswith("zh-hans") or code.startswith("zh-cn"):
+            prefix = "價格已更新"
+        else:
+            prefix = "Прайс обновлен"
+        out.append(f'{prefix} - "{updated}"')
     return out
 
 
@@ -733,7 +821,9 @@ def run(config_path: str = "config.json") -> None:
     enable_dpi_awareness()
     config_file = PROJECT_ROOT / config_path
     cfg = load_config(config_file)
-    if migrate_scan_mode(cfg):
+    migrated = migrate_scan_mode(cfg)
+    migrated = migrate_game_language(cfg) or migrated
+    if migrated:
         save_config(config_file, cfg)
     cache_dir = PROJECT_ROOT / "cache"
 
@@ -749,6 +839,13 @@ def run(config_path: str = "config.json") -> None:
     engine.start()
     dictionary = _load_dictionary(cache_dir)
     engine.dictionary = dictionary
+    mod_stats = ModStats.from_file(cache_dir / "mod_stats.json")
+    base_types = BaseTypes.from_file(cache_dir / "base_types.json")
+    mod_checker = ModPriceChecker(
+        config=cfg,
+        mod_stats=mod_stats,
+        base_types=base_types,
+    )
 
     overlay = PriceOverlay(tuple(cfg["overlay_offset"]))
     game_title = cfg.get("game_title", "Path of Exile 2")
@@ -763,8 +860,15 @@ def run(config_path: str = "config.json") -> None:
     hotkey_poll_ms = max(10, min(int(cfg.get("poll_ms", 150)), HOTKEY_POLL_MS))
 
     scan_event = threading.Event()
+    mod_event = threading.Event()
+    mod_menu_pending: dict = {"data": None}
+    mod_error_pending: dict = {"data": None}
+    mod_lock = threading.Lock()
+    mod_busy = threading.Event()
     settings_request = threading.Event()
     settings_state = {"window": None}
+    mod_menu_state = {"window": None}
+    leagues_state = {"leagues": [], "loading": False}
 
     state = {
         "shown": False,
@@ -780,7 +884,8 @@ def run(config_path: str = "config.json") -> None:
         "item_id": None,
         "plate_cursor": None,
         "plate": None,
-            "mode": cfg.get("scan_mode", "hotkey"),
+        "mode": cfg.get("scan_mode", "hotkey"),
+        "mod_shown": False,
     }
 
     def reset_show() -> None:
@@ -799,7 +904,7 @@ def run(config_path: str = "config.json") -> None:
             )
         found, lines = scan_frame(
             frame,
-            cfg["ocr_language"],
+            cfg.get("game_language", "ru"),
             ocr_scale,
             dictionary,
             cfg["fuzzy_threshold"],
@@ -810,8 +915,9 @@ def run(config_path: str = "config.json") -> None:
         text = None
         if found:
             item_id = found[0]
+            language = engine.language()
             text = engine.plate_text(item_id)
-            name = format_title(engine.name_en(item_id), engine.name_ru(item_id))
+            name = engine.name(item_id, language)
             if text and name:
                 state["attempts"] = 0
                 bbox = tooltip_bbox(found[1], lines)
@@ -833,7 +939,7 @@ def run(config_path: str = "config.json") -> None:
                 state["anchor"] = anchor_now
                 state["item_id"] = item_id
                 plate = engine.plate_data()
-                links = plate_links(plate["links"], plate.get("fetched_at"))
+                links = plate_links(plate["links"], plate.get("fetched_at"), language)
                 currency = engine.price_currency(item_id)
                 icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
                 overlay.show(
@@ -861,20 +967,29 @@ def run(config_path: str = "config.json") -> None:
     def configure_hotkey() -> None:
         if settings_state.get("window") is not None:
             listener.stop()
+            mod_listener.stop()
             scan_event.clear()
+            mod_event.clear()
             return
         mode = cfg.get("scan_mode", "hotkey")
         if mode != "hotkey":
             listener.stop()
             scan_event.clear()
-            return
-        spec = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
-        parsed = parse_hotkey(spec)
-        if not parsed or not listener.start(parsed[0], parsed[1]):
-            if not parsed:
-                print(f"Некорректная горячая клавиша в настройках: {spec}", file=sys.stderr)
-        elif listener.spec == spec:
-            print(f"Сканирование по кнопке: {spec}", file=sys.stderr)
+        else:
+            spec = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
+            parsed = parse_hotkey(spec)
+            if not parsed or not listener.start(parsed[0], parsed[1]):
+                if not parsed:
+                    print(f"Некорректная горячая клавиша в настройках: {spec}", file=sys.stderr)
+            elif listener.spec == spec:
+                print(f"Сканирование по кнопке: {spec}", file=sys.stderr)
+        mod_spec = normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F"
+        mod_parsed = parse_hotkey(mod_spec)
+        if not mod_parsed or not mod_listener.start(mod_parsed[0], mod_parsed[1]):
+            if not mod_parsed:
+                print(f"Некорректная клавиша прайс-чека модов в настройках: {mod_spec}", file=sys.stderr)
+        elif mod_listener.spec == mod_spec:
+            print(f"Прайс-чек модов по кнопке: {mod_spec}", file=sys.stderr)
 
     def on_hotkey_error(code: int) -> None:
         text = hotkey_error_text(code)
@@ -886,6 +1001,9 @@ def run(config_path: str = "config.json") -> None:
                 pass
 
     listener = HotkeyListener(on_press=scan_event.set, on_error=on_hotkey_error)
+    mod_listener = HotkeyListener(
+        on_press=mod_event.set, on_error=on_hotkey_error, hotkey_id=0x504D
+    )
 
     def set_scan_hotkey(spec: str) -> None:
         norm = normalize_hotkey(spec)
@@ -895,9 +1013,52 @@ def run(config_path: str = "config.json") -> None:
         save_config(config_file, cfg)
         configure_hotkey()
 
+    def set_mod_scan_hotkey(spec: str) -> None:
+        norm = normalize_hotkey(spec)
+        if not norm:
+            return
+        cfg["mod_scan_hotkey"] = norm
+        save_config(config_file, cfg)
+        configure_hotkey()
+
     def set_updates_enabled(enabled: bool) -> None:
         cfg["update_enabled"] = bool(enabled)
         save_config(config_file, cfg)
+
+    def set_game_language(language: str) -> None:
+        if language not in GAME_LANGUAGES:
+            return
+        cfg["game_language"] = language
+        save_config(config_file, cfg)
+        print(f"Язык игры: {language}", file=sys.stderr)
+
+    def set_league(league: str) -> None:
+        league = str(league or "").strip()
+        if not league or league == cfg.get("league"):
+            return
+        cfg["league"] = league
+        save_config(config_file, cfg)
+        engine.set_league(league)
+        print(f"Лига: {league}", file=sys.stderr)
+        request_price_refresh()
+
+    def request_leagues() -> None:
+        if leagues_state["leagues"] or leagues_state["loading"]:
+            return
+        leagues_state["loading"] = True
+
+        def worker() -> None:
+            try:
+                leagues = fetch_leagues()
+            except Exception:
+                leagues = []
+            finally:
+                leagues_state["loading"] = False
+            if leagues:
+                leagues_state["leagues"] = leagues
+                print("Список лиг poe.ninja загружен", file=sys.stderr)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def open_url(url: str) -> None:
         try:
@@ -915,9 +1076,12 @@ def run(config_path: str = "config.json") -> None:
         return {
             "mode": "hotkey",
             "hotkey": normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F",
+            "mod_hotkey": normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F",
             "league": cfg.get("league", ""),
+            "leagues": list(leagues_state.get("leagues") or []),
             "fetched_at": fetched_at,
             "refresh_minutes": cfg.get("refresh_minutes", 10),
+            "game_language": cfg.get("game_language", "ru"),
             "updates_enabled": bool(cfg.get("update_enabled", True)),
             "update_check_minutes": cfg.get("update_check_minutes", 60),
             "version": display_version(),
@@ -937,12 +1101,18 @@ def run(config_path: str = "config.json") -> None:
             existing.focus()
             return
         listener.stop()
+        mod_listener.stop()
         scan_event.clear()
+        mod_event.clear()
+        request_leagues()
         try:
             win = SettingsWindow(
                 overlay.root,
                 get_state=settings_state_snapshot,
                 on_hotkey_change=set_scan_hotkey,
+                on_mod_hotkey_change=set_mod_scan_hotkey,
+                on_game_language_change=set_game_language,
+                on_league_change=set_league,
                 on_refresh_prices=request_price_refresh,
                 on_check_updates=request_check if updates_enabled else None,
                 on_apply_update=request_update if updates_enabled else None,
@@ -959,6 +1129,211 @@ def run(config_path: str = "config.json") -> None:
             return
         settings_state["window"] = win
 
+    def mod_texts(result) -> tuple[str, str, list[str]]:
+        en = engine.language() == "en"
+        item = result.item
+        title = "PriceLens"
+        if item is not None:
+            if item.is_unique:
+                title = item.name or item.base_type or "PriceLens"
+            else:
+                title = item.base_type or item.name or "PriceLens"
+        if result.price_div is not None and result.price_div > 0:
+            price_text = engine.price_text_div(result.price_div) or ("Price not found" if en else "Цена не найдена")
+        else:
+            err = str(result.error or "")
+            if err == "not_item":
+                price_text = "Not an item in clipboard" if en else "В буфере не текст предмета"
+            elif err == "no_clipboard":
+                price_text = "Could not copy the item" if en else "Не удалось скопировать предмет"
+            elif err == "no_mods":
+                price_text = "No mods to select" if en else "Моды для выбора не найдены"
+            elif err in ("unresolved_item", "not_found") or result.total == 0:
+                price_text = "Price not found" if en else "Цена не найдена"
+            else:
+                price_text = "Price check failed" if en else "Не удалось проверить цену"
+        links: list[str] = []
+        if item is not None and result.total > 0:
+            if en:
+                links.append(f"Listings: {result.total}")
+                if result.total_mods:
+                    links.append(f"Mods matched: {result.matched_mods}/{result.total_mods}")
+                if result.plan == "base":
+                    links.append("Similar items without mods")
+            else:
+                links.append(f"Лотов: {result.total}")
+                if result.total_mods:
+                    links.append(f"Модов распознано: {result.matched_mods}/{result.total_mods}")
+                if result.plan == "base":
+                    links.append("Похожие предметы без модов")
+        return title, price_text, links
+
+    def show_mod_plate(result, cursor, now) -> None:
+        title, price_text, links = mod_texts(result)
+        currency = engine.price_currency_div(result.price_div) if result.price_div else None
+        icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
+        overlay.show(
+            format_label(title, price_text),
+            None,
+            cursor,
+            detail=cfg.get("league", ""),
+            links=links,
+            icon=icon,
+            version=display_version(),
+            update_available=update_flag["available"],
+        )
+        state["shown"] = True
+        state["mod_shown"] = True
+        state["shown_pos"] = cursor
+        state["plate_cursor"] = cursor
+        state["last_seen"] = now
+        state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
+
+    def mod_window_closed() -> None:
+        mod_menu_state["window"] = None
+
+    def close_mod_menu() -> None:
+        window = mod_menu_state.get("window")
+        mod_menu_state["window"] = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+
+    def start_mod_menu_check(window, item_text: str, language: str, league: str, filters) -> None:
+        if mod_busy.is_set():
+            window.post_result(ModPriceResult(error="busy"))
+            return
+        mod_busy.set()
+        selected_ids: set[str] = set()
+        stat_values: dict[str, dict] = {}
+        for entry in filters or []:
+            stat_id = str((entry or {}).get("stat_id") or "")
+            if not stat_id:
+                continue
+            selected_ids.add(stat_id)
+            low = (entry or {}).get("min")
+            high = (entry or {}).get("max")
+            if low is not None or high is not None:
+                stat_values[stat_id] = {"min": low, "max": high}
+
+        def worker() -> None:
+            try:
+                chaos, exalted = engine.price_rates()
+                result = mod_checker.check(
+                    item_text,
+                    language=language,
+                    league=league,
+                    chaos_per_div=chaos,
+                    exalted_per_div=exalted,
+                    selected_stat_ids=selected_ids,
+                    stat_values=stat_values,
+                )
+            except Exception as exc:
+                print(f"Ошибка прайс-чека модов: {exc}", file=sys.stderr)
+                result = ModPriceResult(error="failed")
+            finally:
+                mod_busy.clear()
+            window.post_result(result)
+
+        threading.Thread(target=worker, daemon=True, name="pricelens-mod-menu-check").start()
+
+    def open_mod_menu(text: str) -> ModPriceResult | None:
+        close_mod_menu()
+        item = parse_item_text(text)
+        if item is None:
+            return ModPriceResult(error="not_item")
+        lang = engine.language()
+        options = build_mod_options(item, mod_stats, lang)
+        plans = build_query_plans(item, mod_stats, base_types, lang, selected_stat_ids=set())
+        if not plans and not item.is_unique:
+            return ModPriceResult(item=item, total_mods=len(item.mods), error="unresolved_item")
+        if not plans and item.is_unique:
+            from pricelens.mod_pricing import fallback_unique_plans
+
+            plans = fallback_unique_plans(item, base_types, lang)
+        language_cfg = cfg.get("game_language", "ru")
+        league = cfg.get("league", "")
+        title = item.name if item.is_unique else (item.base_type or item.name or "PriceLens")
+        if item.is_unique and item.base_type:
+            subtitle = f"{item.name} · {item.base_type}" if item.name and item.name != item.base_type else item.base_type
+        else:
+            subtitle = item.name or ""
+
+        def on_search(filters) -> None:
+            window = mod_menu_state.get("window")
+            if window is None:
+                return
+            start_mod_menu_check(
+                window,
+                text,
+                language_cfg,
+                league,
+                filters,
+            )
+
+        def price_text_fn(result) -> str:
+            if result.price_div is None:
+                return ""
+            return engine.price_text_div(result.price_div) or ""
+
+        def info_text_fn(result) -> str:
+            from pricelens.mod_menu import default_info_text
+
+            return default_info_text(result, lang)
+
+        if state["shown"]:
+            overlay.hide()
+        reset_show()
+        state["cursor"] = None
+        state["scanned_pos"] = None
+        state["attempts"] = 0
+        scan_event.clear()
+        try:
+            window = ModMenuWindow(
+                overlay.root,
+                title=title,
+                subtitle=subtitle,
+                language=lang,
+                options=options,
+                on_search=on_search,
+                on_close=mod_window_closed,
+                on_open_url=open_url,
+                price_text_fn=price_text_fn,
+                info_text_fn=info_text_fn,
+                cursor=cursor_pos(),
+                version=display_version(),
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть меню модов: {exc}", file=sys.stderr)
+            return ModPriceResult(item=item, error="failed")
+        mod_menu_state["window"] = window
+        return None
+
+    def start_mod_capture() -> None:
+        if mod_busy.is_set():
+            return
+        mod_busy.set()
+
+        def worker() -> None:
+            text = None
+            try:
+                text = fetch_item_text()
+            except Exception as exc:
+                print(f"Ошибка копирования предмета: {exc}", file=sys.stderr)
+                text = None
+            finally:
+                mod_busy.clear()
+            if not text:
+                with mod_lock:
+                    mod_error_pending["data"] = "no_clipboard"
+                return
+            with mod_lock:
+                mod_menu_pending["data"] = text
+
+        threading.Thread(target=worker, daemon=True, name="pricelens-mod-capture").start()
+
     def tick() -> None:
         if quit_event.is_set():
             print("Остановка по команде из трея", file=sys.stderr)
@@ -973,6 +1348,7 @@ def run(config_path: str = "config.json") -> None:
                 settings_request.clear()
                 open_settings_window()
             if settings_state.get("window") is not None:
+                close_mod_menu()
                 if state["shown"]:
                     overlay.hide()
                 reset_show()
@@ -980,6 +1356,17 @@ def run(config_path: str = "config.json") -> None:
                 state["scanned_pos"] = None
                 state["attempts"] = 0
                 scan_event.clear()
+                mod_event.clear()
+                return
+            if mod_menu_state.get("window") is not None:
+                if state["shown"]:
+                    overlay.hide()
+                reset_show()
+                state["cursor"] = None
+                state["scanned_pos"] = None
+                state["attempts"] = 0
+                scan_event.clear()
+                mod_event.clear()
                 return
             mode = cfg.get("scan_mode", "hotkey")
             if state.get("mode") != mode:
@@ -990,6 +1377,7 @@ def run(config_path: str = "config.json") -> None:
                 state["scanned_pos"] = None
                 state["attempts"] = 0
                 scan_event.clear()
+                mod_event.clear()
                 state["mode"] = mode
             if not is_game_foreground(game_title):
                 if state["shown"]:
@@ -999,6 +1387,7 @@ def run(config_path: str = "config.json") -> None:
                 state["scanned_pos"] = None
                 state["attempts"] = 0
                 scan_event.clear()
+                mod_event.clear()
                 return
             cursor = cursor_pos()
             if mode == "hotkey":
@@ -1007,9 +1396,46 @@ def run(config_path: str = "config.json") -> None:
                 if should_hide_on_move(state["shown"], cursor, state.get("shown_pos"), hide_distance):
                     overlay.hide()
                     reset_show()
+                with mod_lock:
+                    menu_text = mod_menu_pending["data"]
+                    mod_menu_pending["data"] = None
+                    mod_error = mod_error_pending["data"]
+                    mod_error_pending["data"] = None
+                if menu_text:
+                    error_result = open_mod_menu(menu_text)
+                    if error_result is not None:
+                        show_mod_plate(error_result, cursor, now)
+                    return
+                if mod_error:
+                    show_mod_plate(ModPriceResult(error=str(mod_error)), cursor, now)
+                    return
+                mod_triggered = False
+                if mod_event.is_set():
+                    mod_event.clear()
+                    if not mod_busy.is_set():
+                        en = engine.language() == "en"
+                        overlay.show(
+                            format_label("PriceLens", "Checking price…" if en else "Ищу цену…"),
+                            None,
+                            cursor,
+                            detail=cfg.get("league", ""),
+                            links=[],
+                            version=display_version(),
+                            update_available=update_flag["available"],
+                        )
+                        state["shown"] = True
+                        state["mod_shown"] = True
+                        state["shown_pos"] = cursor
+                        state["plate_cursor"] = cursor
+                        state["last_seen"] = now
+                        state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
+                        start_mod_capture()
+                        mod_triggered = True
                 if not scan_event.is_set():
                     return
                 scan_event.clear()
+                if mod_triggered:
+                    return
                 if not scan_and_show(cursor, now):
                     if state["shown"]:
                         overlay.hide()
@@ -1115,7 +1541,9 @@ def run(config_path: str = "config.json") -> None:
                 window.close()
             except Exception:
                 pass
+        close_mod_menu()
         listener.stop()
+        mod_listener.stop()
         if updater is not None:
             updater.stop()
         engine.stop()

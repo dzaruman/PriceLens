@@ -6,6 +6,7 @@ from pathlib import Path
 CHANGELOG_NAME = "CHANGELOG.md"
 
 _VERSION_RE = re.compile(r"^## \[(?P<version>[^\]]+)\](?:\s*-\s*(?P<date>\d{4}-\d{2}-\d{2}))?\s*$")
+_SECTION_RE = re.compile(r"^##\s+(?P<title>(?!\[).+?)\s*$")
 _GROUP_RE = re.compile(r"^###\s+(?P<title>.+?)\s*$")
 _ITEM_RE = re.compile(r"^[-*]\s+(?P<text>.+?)\s*$")
 
@@ -18,10 +19,11 @@ def read_changelog_text(path) -> str:
 
 
 def parse_changelog(text: str) -> list[dict]:
-    """Разобрать CHANGELOG.md в список версий с группами изменений.
+    """Разобрать CHANGELOG.md в список разделов с группами изменений.
 
-    Каждая версия: {"version": "0.1.35", "date": "2026-12-22",
-    "groups": [{"title": "Добавлено", "items": ["..."]}]}.
+    Поддерживаются оба формата: по версиям ({"version": "0.1.35", "date": "2026-12-22",
+    "groups": [{"title": "Добавлено", "items": ["..."]}]}) и плоский список изменений
+    под обычным заголовком «## Все изменения» (version — текст заголовка, date пустая).
     Пустые разделы и версии без пунктов пропускаются.
     """
     entries: list[dict] = []
@@ -38,6 +40,16 @@ def parse_changelog(text: str) -> list[dict]:
             }
             entries.append(current)
             group = None
+            continue
+        section_match = _SECTION_RE.match(line)
+        if section_match:
+            current = {
+                "version": section_match.group("title"),
+                "date": "",
+                "groups": [{"title": "", "items": []}],
+            }
+            entries.append(current)
+            group = current["groups"][0]
             continue
         if current is None:
             continue

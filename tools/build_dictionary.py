@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import re
@@ -11,16 +12,29 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pricelens.dictionary import extract_title
+from pricelens.dictionary import extract_title, extract_title_zh
 from pricelens.ninja_client import USER_AGENT
 
 POE2DB_URL = "https://poe2db.tw/ru/{slug}"
+POE2DB_LANGUAGES = {
+    "ru": {
+        "url": POE2DB_URL,
+        "file": "ru_names.json",
+        "field": "name_ru",
+        "extract": extract_title,
+    },
+    "zh": {
+        "url": "https://poe2db.tw/tw/{slug}",
+        "file": "zh_names.json",
+        "field": "name_zh",
+        "extract": extract_title_zh,
+    },
+}
 POE2DB_CDN_ICON = "https://cdn.poe2db.tw/image/Art/2DItems/Currency/CurrencyModValues.webp"
 PAUSE_SECONDS = 0.2
 ICON_PAUSE_SECONDS = 0.05
 TIMEOUT_SECONDS = 20
 _PRICES_FILE = "prices.json"
-_RU_NAMES_FILE = "ru_names.json"
 _ICONS_DIR = "icons"
 _OG_IMAGE_RE = re.compile(
     r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']'
@@ -108,20 +122,31 @@ def _download_icon(session, url: str, dest: Path, headers: dict) -> bool:
     return True
 
 
-def build(league: str, cache_dir: Path, session=None, sleep=time.sleep) -> dict:
+def build(
+    league: str,
+    cache_dir: Path,
+    session=None,
+    sleep=time.sleep,
+    language: str = "ru",
+) -> dict:
+    if language not in POE2DB_LANGUAGES:
+        raise ValueError(f"Неизвестный язык словаря: {language}")
+    spec = POE2DB_LANGUAGES[language]
     cache_dir = Path(cache_dir)
     prices = _read_json(cache_dir / _PRICES_FILE)
-    ru_path = cache_dir / _RU_NAMES_FILE
+    names_path = cache_dir / spec["file"]
+    field = spec["field"]
+    extract = spec["extract"]
     icons_dir = cache_dir / _ICONS_DIR
-    existing = _read_json(ru_path)
+    existing = _read_json(names_path)
     items: dict[str, dict] = {}
     raw_items = existing.get("items")
     if isinstance(raw_items, dict):
         for item_id, info in raw_items.items():
-            if isinstance(info, dict) and info.get("name_ru"):
+            if isinstance(info, dict) and info.get(field):
                 entry = {
                     "name_en": info.get("name_en") or "",
-                    "name_ru": info["name_ru"],
+                    field: info[field],
                 }
                 if info.get("icon_url"):
                     entry["icon_url"] = info["icon_url"]
@@ -135,7 +160,7 @@ def build(league: str, cache_dir: Path, session=None, sleep=time.sleep) -> dict:
     missing: list[tuple[str, str]] = []
     for item_id, name_en in price_items:
         entry = items.get(item_id)
-        if entry is not None and entry.get("name_ru"):
+        if entry is not None and entry.get(field):
             if not entry.get("name_en"):
                 entry["name_en"] = name_en
             continue
@@ -153,38 +178,42 @@ def build(league: str, cache_dir: Path, session=None, sleep=time.sleep) -> dict:
         title = None
         icon_url = None
         for slug in slugs:
-            url = POE2DB_URL.format(slug=slug)
+            url = spec["url"].format(slug=slug)
             try:
                 response = session.get(url, headers=headers, timeout=TIMEOUT_SECONDS)
                 if response.status_code == 200:
                     html = _response_text(response)
-                    title = extract_title(html)
-                    icon_url = extract_icon_url(html)
+                    title = extract(html)
+                    if language == "ru":
+                        icon_url = extract_icon_url(html)
                     if title:
                         break
             except requests.RequestException:
                 title = None
         if title:
-            entry = {"name_en": name_en, "name_ru": title}
-            if icon_url:
+            entry = {"name_en": name_en, field: title}
+            if language == "ru" and icon_url:
                 entry["icon_url"] = icon_url
             items[item_id] = entry
             print(f"[{index}/{len(missing)}] {name_en} -> {title}")
         else:
             unresolved.append((item_id, name_en))
             print(f"[{index}/{len(missing)}] {name_en} -> не найдено")
-        _write_json_atomic(ru_path, {"items": items})
+        _write_json_atomic(names_path, {"items": items})
         sleep(PAUSE_SECONDS)
 
     if not missing:
-        _write_json_atomic(ru_path, {"items": items})
+        _write_json_atomic(names_path, {"items": items})
 
-    translated = sum(1 for item_id, _ in price_items if items.get(item_id, {}).get("name_ru"))
-    print(f"Переведено {translated} из {len(price_items)}")
+    translated = sum(1 for item_id, _ in price_items if items.get(item_id, {}).get(field))
+    print(f"Переведено {translated} из {len(price_items)} ({language})")
     if unresolved:
         print("Без перевода:")
         for item_id, name_en in unresolved:
             print(f"  - {item_id}: {name_en}")
+
+    if language != "ru":
+        return {"items": items}
 
     icons_dir.mkdir(parents=True, exist_ok=True)
     icons_ok = 0
@@ -208,10 +237,22 @@ def build(league: str, cache_dir: Path, session=None, sleep=time.sleep) -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Сборка словарей названий предметов с poe2db.tw")
+    parser.add_argument(
+        "--language",
+        action="append",
+        choices=sorted(POE2DB_LANGUAGES),
+        dest="languages",
+        help="Язык словаря (можно указать несколько раз); по умолчанию все",
+    )
+    args = parser.parse_args()
+    languages = args.languages or list(POE2DB_LANGUAGES)
     root = Path(__file__).resolve().parent.parent
     config = _read_json(root / "config.json")
     league = config.get("league") or "Conquerors of Wraeclast"
-    build(league, root / "cache")
+    for language in languages:
+        print(f"Словарь: {language}")
+        build(league, root / "cache", language=language)
 
 
 if __name__ == "__main__":

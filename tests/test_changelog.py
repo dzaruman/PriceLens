@@ -56,6 +56,26 @@ def test_parse_changelog_handles_empty_text():
     assert parse_changelog(None) == []
 
 
+def test_parse_flat_changelog_without_versions():
+    flat = """# История изменений PriceLens
+
+## Все изменения
+
+- Окно настроек.
+- Раздел «История изменений»
+  с продолжением.
+"""
+    entries = parse_changelog(flat)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["version"] == "Все изменения"
+    assert entry["date"] == ""
+    assert entry["groups"] == [
+        {"title": "", "items": ["Окно настроек.", "Раздел «История изменений» с продолжением."]}
+    ]
+    assert format_version_heading(entry) == "Все изменения"
+
+
 def test_format_version_heading():
     assert format_version_heading({"version": "0.1.35", "date": "2026-12-22"}) == "v0.1.35 · 22.12.2026"
     assert format_version_heading({"version": "Unreleased", "date": ""}) == "В разработке"
@@ -71,7 +91,12 @@ def test_load_changelog_reads_file_and_tolerates_missing(tmp_path):
 
 
 def test_project_changelog_is_parseable_and_release_ships_it():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     entries = load_changelog(ROOT / "CHANGELOG.md")
     assert entries
-    assert "0.1.35" in [entry["version"] for entry in entries]
+    assert [entry["version"] for entry in entries] == ["Все изменения"]
+    assert not [line for line in text.splitlines() if line.startswith("## [")]
+    items = entries[0]["groups"][0]["items"]
+    assert len(items) > 50
+    assert all(item.strip() for item in items)
     assert "CHANGELOG.md" in build_release.RUNTIME_DATA

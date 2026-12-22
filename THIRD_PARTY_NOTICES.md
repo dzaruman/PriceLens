@@ -32,7 +32,13 @@
 
 - Path of Exile 2, названия предметов, изображения и иконки — Grinding Gear Games;
 - цены, курсы и API экономики — poe.ninja;
+- официальный Trade API (trade2) — Grinding Gear Games;
 - словарь переводов и исходные иконки, собранные инструментом `tools/build_dictionary.py`, —
-  poe2db и Grinding Gear Games.
+  poe2db и Grinding Gear Games;
+- данные модов и базовых типов (`cache/mod_stats.json`, `cache/base_types.json`) собраны
+  инструментом `tools/build_mod_stats.py` из открытых данных
+  [Exiled Exchange 2](https://github.com/kvan7/Exiled-Exchange-2) (лицензия MIT,
+  Copyright (c) 2020 Alexander Drozdov) и строк игры Path of Exile 2 (Grinding Gear Games);
+  игровые данные под лицензию MIT PriceLens не попадают.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.

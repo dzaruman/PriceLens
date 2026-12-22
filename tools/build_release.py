@@ -26,7 +26,15 @@ DIST_NAME = "PriceLens"
 RUNTIME_DATA = ("config.json", "cache", "assets", CHANGELOG_FILE.name)
 DEFAULT_UPDATE_REPO = "dzaruman/PriceLens"
 ZIP_EXCLUDED = ("overlay.log", "update.log", ".update", "debug")
-CACHE_ZIP_INCLUDE = ("ru_names.json", "icons")
+CACHE_ZIP_INCLUDE = (
+    "ru_names.json",
+    "icons",
+    "mod_stats.json",
+    "base_types.json",
+    "mod_translations.json",
+    "trade2_bases.json",
+)
+CACHE_COPY_EXCLUDE = ("zh_names.json",)
 
 _VERSION_RE = re.compile(r'__version__\s*=\s*"(\d+)\.(\d+)\.(\d+)"')
 
@@ -58,6 +66,7 @@ def bump_patch(version: str) -> str:
 
 
 _CHANGELOG_HEADING_RE = re.compile(r"^## \[(?P<label>[^\]]+)\]")
+_CHANGELOG_PLAIN_HEADING_RE = re.compile(r"^##\s+(?!\[).+")
 
 
 def _section_bounds(lines: list[str], label: str) -> tuple[int, int] | None:
@@ -110,15 +119,22 @@ def move_unreleased_to_version(version: str, date_str: str, path: Path = CHANGEL
 
 
 def changelog_notes(version: str, path: Path = CHANGELOG_FILE) -> str:
-    """Текст раздела changelog для версии (для описания GitHub-релиза)."""
+    """Текст раздела changelog для версии (для описания GitHub-релиза).
+
+    Для плоского changelog без версий возвращает весь раздел изменений.
+    """
     path = Path(path)
     if not path.exists():
         return ""
     lines = path.read_text(encoding="utf-8").splitlines()
     bounds = _section_bounds(lines, version)
-    if bounds is None:
+    if bounds is not None:
+        start, end = bounds
+        return "\n".join(_section_body(lines, start, end))
+    start = next((i for i, line in enumerate(lines) if _CHANGELOG_PLAIN_HEADING_RE.match(line)), None)
+    if start is None:
         return ""
-    start, end = bounds
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
     return "\n".join(_section_body(lines, start, end))
 
 
@@ -142,6 +158,10 @@ def copy_runtime_data(src_root: Path, release_dir: Path) -> list[str]:
             if dst.exists():
                 shutil.rmtree(dst)
             shutil.copytree(src, dst)
+            for excluded in CACHE_COPY_EXCLUDE:
+                extra = dst / excluded
+                if extra.exists():
+                    extra.unlink()
         else:
             if dst.exists():
                 dst.unlink()
@@ -217,7 +237,7 @@ def build(bump: bool = True, publish: bool = False, repo: str = DEFAULT_UPDATE_R
         if move_unreleased_to_version(version, date.today().isoformat()):
             print(f"CHANGELOG.md: раздел Unreleased перенесён в v{version}", flush=True)
         else:
-            print(f"CHANGELOG.md: раздел Unreleased пуст — v{version} без описания изменений.", flush=True)
+            print(f"CHANGELOG.md: раздел Unreleased не найден или пуст — v{version} без раздела версии.", flush=True)
         print(f"Версия: {current} -> {version}", flush=True)
 
     def rollback() -> None:

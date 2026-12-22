@@ -1,0 +1,443 @@
+from pricelens.item_text import parse_item_text
+from pricelens.mod_menu import (
+    build_mod_options,
+    default_info_text,
+    selected_filters,
+    selected_stat_ids,
+)
+from pricelens.mod_pricing import ModPriceChecker, ModPriceResult, summarize_listings
+from pricelens.mod_stats import BaseTypes, ModStats
+from pricelens.trade_query import build_query_plans
+
+RARE_RU = """Класс предмета: Кольца
+Редкость: Редкий
+Гибельный вихрь
+Золотое кольцо
+--------
+Уровень предмета: 84
+--------
+{ Префикс "Живучий" (Уровень: 3) — Здоровье }
++70 к максимуму здоровья
+{ Суффикс "огня" (Уровень: 2) — Стихия, Огонь, Сопротивление }
++30% к сопротивлению огню
+"""
+
+MOD_STATS = ModStats(
+    {
+        "stats": [
+            {
+                "id": "base_maximum_life",
+                "better": 1,
+                "matchers": {"ru": ["# к максимуму здоровья"]},
+                "ids": {"explicit": "explicit.stat_3299347043"},
+            },
+            {
+                "id": "base_fire_damage_resistance_%",
+                "better": 1,
+                "matchers": {"ru": ["#% к сопротивлению огню"]},
+                "ids": {"explicit": "explicit.stat_3372524247"},
+            },
+        ]
+    }
+)
+BASE_TYPES = BaseTypes({"bases": {"ru": {"Золотое кольцо": "Gold Ring"}}})
+
+
+def test_build_mod_options_marks_matched_and_unmatched_mods():
+    item = parse_item_text(RARE_RU)
+    options = build_mod_options(item, MOD_STATS, "ru")
+    assert [option.text for option in options] == [
+        "+70 к максимуму здоровья",
+        "+30% к сопротивлению огню",
+    ]
+    assert [option.stat_id for option in options] == [
+        "explicit.stat_3299347043",
+        "explicit.stat_3372524247",
+    ]
+    assert all(option.matched and option.selected for option in options)
+
+    unknown = parse_item_text(RARE_RU.replace("+70 к максимуму здоровья", "+70 к максимуму маны"))
+    options = build_mod_options(unknown, MOD_STATS, "ru")
+    assert options[0].matched is False
+    assert options[0].selected is False
+    assert options[1].matched is True
+
+
+def test_selected_stat_ids_returns_only_checked_matched_mods():
+    item = parse_item_text(RARE_RU)
+    options = build_mod_options(item, MOD_STATS, "ru")
+    options[0].selected = False
+    assert selected_stat_ids(options) == {"explicit.stat_3372524247"}
+    options[1].selected = False
+    assert selected_stat_ids(options) == set()
+
+
+def test_build_query_plans_filters_by_selected_stat_ids():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_stat_ids={"explicit.stat_3372524247"},
+    )
+    assert [plan.name for plan in plans] == ["all_mods", "mods_presence", "base"]
+    stat_ids = [entry["id"] for entry in plans[0].query["stats"][0]["filters"]]
+    assert stat_ids == ["explicit.stat_3372524247"]
+    assert plans[0].matched == 1
+
+
+def test_build_query_plans_with_empty_selection_returns_base_only():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_stat_ids=set())
+    assert [plan.name for plan in plans] == ["base"]
+    assert "stats" not in plans[0].query
+
+
+class FakeClient:
+    def __init__(self, search_responses=(), listings=None):
+        self.search_responses = list(search_responses)
+        self.listings = listings or []
+        self.searches = []
+        self.last_error = ""
+        self.league = ""
+
+    def search(self, query):
+        self.searches.append(query)
+        if self.search_responses:
+            return self.search_responses.pop(0)
+        return {"id": f"q{len(self.searches)}", "total": 3, "result": ["a"]}
+
+    def fetch(self, ids, query_id):
+        return self.listings
+
+
+def test_check_searches_only_selected_mods_and_separates_cache():
+    listings = [
+        {"listing": {"price": {"amount": 40, "currency": "chaos"}}},
+        {"listing": {"price": {"amount": 60, "currency": "chaos"}}},
+    ]
+    client = FakeClient(listings=listings)
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BASE_TYPES, client=client)
+
+    first = checker.check(
+        RARE_RU,
+        language="ru",
+        league="Standard",
+        chaos_per_div=20,
+        selected_stat_ids={"explicit.stat_3299347043"},
+    )
+    first_ids = [entry["id"] for entry in client.searches[0]["stats"][0]["filters"]]
+    assert first_ids == ["explicit.stat_3299347043"]
+    assert first.matched_mods == 1
+
+    second = checker.check(
+        RARE_RU,
+        language="ru",
+        league="Standard",
+        chaos_per_div=20,
+        selected_stat_ids={"explicit.stat_3372524247"},
+    )
+    second_ids = [entry["id"] for entry in client.searches[1]["stats"][0]["filters"]]
+    assert second_ids == ["explicit.stat_3372524247"]
+    assert second.matched_mods == 1
+    assert len(client.searches) == 2
+    assert second.cached is False
+
+
+def test_default_info_text_reports_listings_and_matched_mods():
+    result = ModPriceResult(total=5, matched_mods=1, total_mods=2, plan="all_mods")
+    assert default_info_text(result, "ru") == "Лотов: 5 · Модов: 1/2"
+    assert default_info_text(result, "en") == "Listings: 5 · Mods: 1/2"
+    base = ModPriceResult(total=5, matched_mods=0, total_mods=2, plan="base")
+    assert default_info_text(base, "ru") == "Лотов: 5 · Модов: 0/2 · Без модов"
+
+
+def test_build_mod_options_prefills_value_bounds_from_roll():
+    item = parse_item_text(RARE_RU)
+    options = build_mod_options(item, MOD_STATS, "ru")
+    assert options[0].min_text == "70"
+    assert options[0].max_text == ""
+
+
+def test_selected_filters_parses_min_max_and_skips_unmatched():
+    item = parse_item_text(RARE_RU)
+    options = build_mod_options(item, MOD_STATS, "ru")
+    options[0].min_text = "50"
+    options[0].max_text = "90,5"
+    filters = selected_filters(options)
+    assert filters == [
+        {"stat_id": "explicit.stat_3299347043", "min": 50.0, "max": 90.5},
+        {"stat_id": "explicit.stat_3372524247", "min": 30.0, "max": None},
+    ]
+    options[1].selected = False
+    assert len(selected_filters(options)) == 1
+
+
+def test_build_query_plans_uses_manual_min_max():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_stat_ids={"explicit.stat_3299347043"},
+        stat_values={"explicit.stat_3299347043": {"min": 50, "max": 90}},
+    )
+    assert plans[0].name == "all_mods"
+    assert plans[0].query["stats"][0]["filters"][0]["value"] == {"min": 50.0, "max": 90.0}
+    assert "value" not in plans[1].query["stats"][0]["filters"][0]
+
+
+def test_check_applies_stat_values_and_returns_listing_rows():
+    listings = [
+        {
+            "listing": {
+                "price": {"amount": 2, "currency": "divine"},
+                "indexed": "2026-12-22T10:15:00Z",
+                "account": {"name": "SellerOne"},
+            },
+            "item": {"ilvl": 82},
+        },
+        {
+            "listing": {
+                "price": {"amount": 40, "currency": "chaos"},
+                "indexed": "2026-12-21T09:00:00Z",
+                "account": {"name": "SellerTwo"},
+            },
+            "item": {"ilvl": 80},
+        },
+    ]
+    client = FakeClient(listings=listings)
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BASE_TYPES, client=client)
+    result = checker.check(
+        RARE_RU,
+        language="ru",
+        league="Standard",
+        chaos_per_div=20,
+        selected_stat_ids={"explicit.stat_3299347043"},
+        stat_values={"explicit.stat_3299347043": {"min": 50, "max": 90}},
+    )
+    sent = client.searches[0]["stats"][0]["filters"][0]
+    assert sent["value"] == {"min": 50.0, "max": 90.0}
+    assert [row["seller"] for row in result.listings] == ["SellerOne", "SellerTwo"]
+    assert result.listings[0]["price"] == "2 Божественная сфера"
+    assert result.listings[0]["ilvl"] == 82
+
+
+def test_summarize_listings_extracts_columns():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {
+                    "price": {"amount": 1.5, "currency": "divine"},
+                    "indexed": "2026-12-22T10:15:00Z",
+                    "account": {"name": "Alice"},
+                },
+                "item": {
+                    "ilvl": 90,
+                    "name": "Grim Loop",
+                    "typeLine": "Gold Ring",
+                    "rarity": "rare",
+                    "explicitMods": ["+70 to maximum Life", "+30% to Fire Resistance"],
+                    "corrupted": True,
+                },
+            }
+        ]
+    )
+    assert rows[0]["price"] == "1.5 Божественная сфера"
+    assert rows[0]["ilvl"] == 90
+    assert rows[0]["indexed"] == "2026-12-22T10:15:00Z"
+    assert rows[0]["seller"] == "Alice"
+    preview = rows[0]["preview"]
+    assert preview["name"] == "Grim Loop"
+    assert preview["base"] == "Gold Ring"
+    assert preview["rarity"] == "rare"
+    assert [mod["text"] for mod in preview["mods"]] == [
+        "+70 to maximum Life",
+        "+30% to Fire Resistance",
+        "Осквернено",
+    ]
+
+
+def test_summarize_listings_translates_current_currency():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {
+                    "price": {"amount": 1, "currency": "regal"},
+                    "account": {"name": "Bob"},
+                },
+                "item": {"ilvl": 60},
+            },
+            {
+                "listing": {
+                    "price": {"amount": 3, "currency": "exalted"},
+                    "account": {"name": "Eve"},
+                },
+                "item": {"ilvl": 60},
+            },
+        ],
+        language="ru",
+    )
+    assert [row["price"] for row in rows] == ["1 Сфера царей", "3 Сфера возвышения"]
+
+
+def test_summarize_listings_keeps_fifteen_rows():
+    listings = [
+        {
+            "listing": {
+                "price": {"amount": index + 1, "currency": "exalted"},
+                "indexed": "2026-12-22T10:15:00Z",
+                "account": {"name": f"Seller{index}"},
+            },
+            "item": {"ilvl": 60 + index},
+        }
+        for index in range(25)
+    ]
+    rows = summarize_listings(listings)
+    assert len(rows) == 15
+    assert rows[-1]["seller"] == "Seller14"
+
+
+def test_summarize_listings_translates_preview_mods_with_mod_stats():
+    class FakeStats:
+        def translate(self, text, from_language="en", to_language="ru"):
+            if text == "+70 to maximum Life" and from_language == "en" and to_language == "ru":
+                return "+70 к максимуму здоровья"
+            return ""
+
+    rows = summarize_listings(
+        [
+            {
+                "listing": {
+                    "price": {"amount": 1, "currency": "exalted"},
+                    "indexed": "2026-12-22T10:15:00Z",
+                    "account": {"name": "Seller"},
+                },
+                "item": {
+                    "ilvl": 70,
+                    "name": "Grim Loop",
+                    "typeLine": "Gold Ring",
+                    "rarity": "rare",
+                    "explicitMods": [
+                        "+70 to maximum Life",
+                        "[ManaLeech|Leech] 6.53% of [Physical|Physical] Damage",
+                    ],
+                },
+            }
+        ],
+        mod_stats=FakeStats(),
+    )
+    mods = [mod["text"] for mod in rows[0]["preview"]["mods"]]
+    assert mods == ["+70 к максимуму здоровья", "Leech 6.53% of Physical Damage"]
+
+
+def test_cache_translations_from_poe2db_translate_trade_mods():
+    from pathlib import Path
+
+    cache_dir = Path(__file__).resolve().parent.parent / "cache"
+    if not (cache_dir / "mod_translations.json").exists():
+        return
+    stats = ModStats.from_file(cache_dir / "mod_stats.json")
+    assert stats.translate("+17 to [Strength|Strength]", "en", "ru") == "+17 к силе"
+    assert (
+        stats.translate("Adds 11 to 16 [Fire|Fire] damage to [Attack|Attack]", "en", "ru")
+        == "Добавляет от 11 до 16 урона от огня к атакам"
+    )
+
+
+def test_mod_stats_translate_poe2db_templates_strip_tags_and_plurals():
+    stats = ModStats(
+        translations={
+            "templates": {
+                "adds # to # fire damage to attacks": "Добавляет от # до # урона от огня к атакам",
+                "leeches #% of physical damage as mana": "#% физического урона от атак похищается в виде маны",
+            }
+        }
+    )
+    assert (
+        stats.translate("Adds 11 to 16 [Fire|Fire] damage to [Attack|Attack]", "en", "ru")
+        == "Добавляет от 11 до 16 урона от огня к атакам"
+    )
+    assert (
+        stats.translate(
+            "[ManaLeech|Leech] 6.53% of [Physical|Physical] Damage as Mana", "en", "ru"
+        )
+        == "6.53% физического урона от атак похищается в виде маны"
+    )
+
+
+def test_mod_stats_translate_uses_ru_templates_and_numbers():
+    stats = ModStats(
+        {
+            "stats": [
+                {
+                    "id": "life",
+                    "better": 1,
+                    "matchers": {
+                        "en": ["# to maximum life"],
+                        "ru": ["# к максимуму здоровья"],
+                    },
+                    "ids": {"explicit": "explicit.stat_1"},
+                }
+            ]
+        }
+    )
+    assert stats.translate("+70 to maximum Life", "en", "ru") == "+70 к максимуму здоровья"
+    assert stats.translate("Unknown Mod", "en", "ru") == ""
+    assert stats.translate("70 к максимуму здоровья", "ru", "en") == "70 to maximum life"
+
+
+def test_format_indexed_returns_relative_time():
+    from datetime import datetime, timezone
+
+    from pricelens.mod_menu import format_indexed
+
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    assert format_indexed("2026-12-22T11:55:00Z", "ru", now=now) == "5 минут назад"
+    assert format_indexed("2026-12-22T11:00:00Z", "ru", now=now) == "1 час назад"
+    assert format_indexed("2026-12-22T09:00:00Z", "ru", now=now) == "3 часа назад"
+    assert format_indexed("2026-12-20T12:00:00Z", "ru", now=now) == "2 дня назад"
+    assert format_indexed("2026-12-22T11:59:30Z", "ru", now=now) == "только что"
+    assert format_indexed("2026-12-22T11:55:00Z", "en", now=now) == "5 min ago"
+
+
+class _FakeWindow:
+    pass
+
+
+def test_mod_menu_contains_point_includes_menu_and_listing(monkeypatch):
+    from pricelens import mod_menu
+
+    window = _FakeWindow()
+    listing = _FakeWindow()
+    listing.is_open = lambda: True
+    listing.contains_screen_point = lambda x, y: 500 <= x < 600 and 0 <= y < 100
+    monkeypatch.setattr(mod_menu, "_point_in_window", lambda w, x, y: 0 <= x < 100 and 0 <= y < 100)
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._closed = False
+    menu._click_was_down = False
+    menu.window = window
+    menu._listing = listing
+    menu.close = lambda: setattr(menu, "_closed", True)
+
+    monkeypatch.setattr(mod_menu, "_left_button_pressed", lambda: False)
+    menu._check_outside_click()
+    assert menu._closed is False
+
+    monkeypatch.setattr(mod_menu, "_left_button_pressed", lambda: True)
+    monkeypatch.setattr(mod_menu, "_cursor_screen_pos", lambda: (50, 50))
+    menu._check_outside_click()
+    assert menu._closed is False
+
+    menu._click_was_down = False
+    monkeypatch.setattr(mod_menu, "_cursor_screen_pos", lambda: (550, 50))
+    menu._check_outside_click()
+    assert menu._closed is False
+
+    menu._click_was_down = False
+    monkeypatch.setattr(mod_menu, "_cursor_screen_pos", lambda: (300, 300))
+    menu._check_outside_click()
+    assert menu._closed is True

@@ -83,6 +83,8 @@ def test_fetch_snapshot_reuses_category_items_on_304(tmp_path):
     assert set(snap["items"]) == {"alch"}
     assert session.calls[0]["headers"].get("If-None-Match") == '"e1"'
     assert snap["fetched_at"] > 1.0
+    etags = json.loads((tmp_path / "etags.json").read_text(encoding="utf-8"))
+    assert etags == {"L": {"Currency": '"e1"'}}
 
 
 def test_fetch_snapshot_returns_old_when_network_fails(tmp_path):
@@ -107,3 +109,75 @@ def test_get_prices_falls_back_to_stale_cache_on_failure(tmp_path):
     snap = nc.get_prices("L", tmp_path, refresh_minutes=10, now=1000.0 + 9999,
                          fetch=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
     assert snap["items"] == old["items"]
+
+
+def test_fetch_leagues_parses_list_and_skips_invalid_entries():
+    session = FakeSession([
+        FakeResponse(200, [
+            {"id": "Conquerors of Wraeclast", "name": "Conquerors of Wraeclast"},
+            {"id": "Standard", "name": "Standard"},
+            {"id": "Standard", "name": "Duplicate"},
+            {"id": "", "name": "No id"},
+            {"name": "Missing id"},
+            "garbage",
+        ]),
+    ])
+    leagues = nc.fetch_leagues(session=session)
+    assert leagues == [
+        {"id": "Conquerors of Wraeclast", "name": "Conquerors of Wraeclast"},
+        {"id": "Standard", "name": "Standard"},
+    ]
+    assert session.calls[0]["headers"]["User-Agent"] == nc.USER_AGENT
+
+
+def test_fetch_leagues_returns_empty_on_errors():
+    assert nc.fetch_leagues(session=FakeSession([FakeResponse(500)])) == []
+    assert nc.fetch_leagues(session=FakeSession([FakeResponse(200, {"not": "list"})])) == []
+
+    class BrokenSession:
+        def get(self, *args, **kwargs):
+            raise nc.requests.RequestException("offline")
+
+    assert nc.fetch_leagues(session=BrokenSession()) == []
+
+
+def test_get_prices_ignores_fresh_cache_from_other_league(tmp_path):
+    nc.save_snapshot(tmp_path, {"league": "Old", "fetched_at": 1000.0, "rates": {}, "items": {"old": {"id": "old"}}})
+    fetched = {"league": "New", "fetched_at": 2000.0, "rates": {}, "items": {"new": {"id": "new"}}}
+    calls = []
+
+    def fake_fetch(league, cache_dir, **kwargs):
+        calls.append(league)
+        return fetched
+
+    snap = nc.get_prices("New", tmp_path, refresh_minutes=10, now=1000.0 + 60, fetch=fake_fetch)
+    assert calls == ["New"]
+    assert snap is fetched
+
+
+def test_get_prices_does_not_fall_back_to_other_league_cache_on_failure(tmp_path):
+    nc.save_snapshot(tmp_path, {"league": "Old", "fetched_at": 1000.0, "rates": {}, "items": {"old": {"id": "old"}}})
+    snap = nc.get_prices(
+        "New", tmp_path, refresh_minutes=10, now=1000.0 + 60,
+        fetch=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")),
+    )
+    assert snap["league"] == "New"
+    assert snap["items"] == {}
+
+
+def test_fetch_snapshot_ignores_old_items_and_etags_from_other_league(tmp_path):
+    nc.save_snapshot(tmp_path, {
+        "league": "Old",
+        "fetched_at": 1.0,
+        "rates": {"chaos_per_div": 99.0, "exalted_per_div": 199.0},
+        "items": {"old": {"id": "old", "category": "Currency", "price_div": 5.0}},
+    })
+    (tmp_path / "etags.json").write_text(json.dumps({"Currency": '"e1"'}), encoding="utf-8")
+    session = FakeSession([FakeResponse(200, SAMPLE, headers={"ETag": '"e2"'})])
+    snap = nc.fetch_snapshot("New", tmp_path, session=session, categories=["Currency"])
+    assert set(snap["items"]) == {"alch"}
+    assert snap["league"] == "New"
+    assert snap["rates"]["chaos_per_div"] == 24.42
+    assert "If-None-Match" not in session.calls[0]["headers"]
+    etags = json.loads((tmp_path / "etags.json").read_text(encoding="utf-8"))
+    assert etags == {"New": {"Currency": '"e2"'}}

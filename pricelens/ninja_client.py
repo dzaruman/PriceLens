@@ -10,6 +10,7 @@ from pricelens.version import __version__
 
 USER_AGENT = f"PriceLens/{__version__} (+https://github.com/dzaruman/PriceLens)"
 OVERVIEW_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+LEAGUES_URL = "https://poe.ninja/poe2/api/economy/leagues"
 CATEGORIES = [
     "Currency",
     "Fragments",
@@ -110,9 +111,49 @@ def save_snapshot(cache_dir: str | Path, snapshot: dict) -> None:
     _write_json_atomic(Path(cache_dir) / _SNAPSHOT_FILE, snapshot)
 
 
-def _load_etags(cache_dir: Path) -> dict:
-    data = _read_json(cache_dir / _ETAGS_FILE)
-    return data if data is not None else {}
+def fetch_leagues(session=None, timeout: int = 15) -> list[dict]:
+    if session is None:
+        session = requests.Session()
+    try:
+        response = session.get(LEAGUES_URL, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+        if response.status_code != 200:
+            return []
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    leagues: list[dict] = []
+    seen: set[str] = set()
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        league_id = str(entry.get("id") or "").strip()
+        if not league_id or league_id in seen:
+            continue
+        seen.add(league_id)
+        name = str(entry.get("name") or "").strip() or league_id
+        leagues.append({"id": league_id, "name": name})
+    return leagues
+
+
+def _load_etags(cache_dir: Path, league: str = "", old_league: str = "") -> dict[str, str]:
+    data = _read_json(cache_dir / _ETAGS_FILE) or {}
+    if data and all(isinstance(value, str) for value in data.values()):
+        return dict(data) if league and league == old_league else {}
+    by_league = data.get(league)
+    if isinstance(by_league, dict):
+        return {str(key): str(value) for key, value in by_league.items() if isinstance(value, str)}
+    return {}
+
+
+def _save_etags(cache_dir: Path, league: str, etags: dict[str, str]) -> None:
+    data = _read_json(cache_dir / _ETAGS_FILE) or {}
+    if data and all(isinstance(value, str) for value in data.values()):
+        data = {}
+    data = {key: value for key, value in data.items() if isinstance(value, dict)}
+    data[league] = dict(etags)
+    _write_json_atomic(cache_dir / _ETAGS_FILE, data)
 
 
 def fetch_overview(
@@ -166,7 +207,9 @@ def fetch_snapshot(
 ) -> dict:
     cache_dir = Path(cache_dir)
     cats = list(categories) if categories else list(CATEGORIES)
-    old = load_snapshot(cache_dir)
+    stored = load_snapshot(cache_dir)
+    old_league = str(stored.get("league") or "") if isinstance(stored, dict) else ""
+    old = stored if isinstance(stored, dict) and old_league == league else None
     old_items = old.get("items") if isinstance(old, dict) and isinstance(old.get("items"), dict) else {}
     old_rates = old.get("rates") if isinstance(old, dict) and isinstance(old.get("rates"), dict) else {}
 
@@ -178,7 +221,7 @@ def fetch_snapshot(
         return value if value > 0 else 0.0
 
     rates = {"chaos_per_div": _old_rate("chaos_per_div"), "exalted_per_div": _old_rate("exalted_per_div")}
-    etags = _load_etags(cache_dir)
+    etags = _load_etags(cache_dir, league, old_league)
     new_etags = dict(etags)
     items: dict[str, dict] = {}
     any_fetched = False
@@ -209,8 +252,8 @@ def fetch_snapshot(
     if not any_ok:
         if old is not None:
             return old
-    elif any_fetched:
-        _write_json_atomic(cache_dir / _ETAGS_FILE, new_etags)
+    elif any_fetched or etags:
+        _save_etags(cache_dir, league, new_etags)
 
     snapshot = {
         "league": league,
@@ -232,6 +275,8 @@ def get_prices(
 ) -> dict:
     now = time.time() if now is None else now
     old = load_snapshot(cache_dir)
+    if isinstance(old, dict) and str(old.get("league") or "") != league:
+        old = None
     if isinstance(old, dict):
         try:
             fetched_at = float(old.get("fetched_at"))

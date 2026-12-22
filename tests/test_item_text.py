@@ -1,0 +1,172 @@
+from pricelens.item_text import parse_item_text
+
+
+RARE_EN = """Item Class: Bows
+Rarity: Rare
+Oblivion Strike
+Rider Bow
+--------
+Physical Damage: 36-61
+Elemental Damage: 27-36 (fire), 9-13 (cold), 5-82 (lightning)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.20
+--------
+Requires: Level 51, 103 (augmented) Dex
+--------
+Item Level: 80
+--------
+{ Prefix Modifier "Shocking" (Tier: 4) — Damage, Elemental, Lightning, Attack }
+Adds 5(1-5) to 82(62-89) Lightning Damage
+{ Prefix Modifier "Scorching" (Tier: 5) — Damage, Elemental, Fire, Attack }
+Adds 27(20-30) to 36(31-46) Fire Damage
+{ Suffix Modifier "of Radiance" (Tier: 1) — Attack }
++57(41-60) to Accuracy Rating
+15% increased Light Radius
+"""
+
+UNIQUE_EN = """Item Class: Foci
+Rarity: Unique
+The Eternal Spark
+Crystal Focus
+--------
+Energy Shield: 44 (augmented)
+--------
+Requires: Level 26, 43 (augmented) Int
+--------
+Item Level: 81
+--------
+{ Unique Modifier — Defences }
+56(50-70)% increased Energy Shield
+{ Unique Modifier — Mana }
++26(20-30)% to Lightning Resistance
+--------
+A flash of blue, a stormcloud's kiss,
+her motionless dance the pulse of bliss
+"""
+
+RARE_RU = """Класс предмета: Кольца
+Редкость: Редкий
+Гибельный вихрь
+Золотое кольцо
+--------
+Качество: +20%
+--------
+Уровень предмета: 84
+--------
+{ Префикс "Живучий" (Уровень: 3) — Здоровье }
++70(60-79) к максимуму здоровья
+{ Суффикс "огня" (Уровень: 2) — Стихия, Огонь, Сопротивление }
++30(25-30)% к сопротивлению огню
+{ Префикс "Проворный" (Уровень: 1) — Скорость }
+25(20-25)% повышение скорости передвижения
+--------
+Осквернено
+"""
+
+
+def test_parse_rare_bow_extracts_header_and_mods():
+    item = parse_item_text(RARE_EN)
+    assert item is not None
+    assert item.rarity == "rare"
+    assert item.name == "Oblivion Strike"
+    assert item.base_type == "Rider Bow"
+    assert item.item_class == "Bows"
+    assert item.item_level == 80
+    assert item.corrupted is False
+    assert len(item.mods) == 4
+    first = item.mods[0]
+    assert first.text == "Adds 5 to 82 Lightning Damage"
+    assert first.values == [5, 82]
+    assert first.kind == "explicit"
+    assert first.affix == "prefix"
+    assert first.name == "Shocking"
+    assert first.tier == 4
+    last = item.mods[-1]
+    assert last.text == "15% increased Light Radius"
+    assert last.values == [15]
+
+
+def test_parse_unique_extracts_name_base_and_tagged_mods():
+    item = parse_item_text(UNIQUE_EN)
+    assert item is not None
+    assert item.is_unique
+    assert item.name == "The Eternal Spark"
+    assert item.base_type == "Crystal Focus"
+    assert item.item_level == 81
+    assert len(item.mods) == 2
+    assert item.mods[0].text == "56% increased Energy Shield"
+    assert item.mods[0].values == [56]
+    assert item.mods[1].text == "+26% to Lightning Resistance"
+    assert item.mods[1].values == [26]
+
+
+def test_parse_russian_rare_and_flags():
+    item = parse_item_text(RARE_RU)
+    assert item is not None
+    assert item.rarity == "rare"
+    assert item.name == "Гибельный вихрь"
+    assert item.base_type == "Золотое кольцо"
+    assert item.item_class == "Кольца"
+    assert item.item_level == 84
+    assert item.quality == 20
+    assert item.corrupted is True
+    assert len(item.mods) == 3
+    assert item.mods[0].text == "+70 к максимуму здоровья"
+    assert item.mods[0].values == [70]
+    assert item.mods[1].text == "+30% к сопротивлению огню"
+    assert item.mods[1].values == [30]
+    assert item.mods[2].text == "25% повышение скорости передвижения"
+    assert item.mods[2].values == [25]
+
+
+def test_parse_item_text_without_rarity_returns_none():
+    assert parse_item_text("") is None
+    assert parse_item_text("просто какой-то текст в буфере") is None
+
+
+def test_parse_plain_implicit_mod_line():
+    text = """Item Class: Rings
+Rarity: Rare
+Test Ring
+Gold Ring
+--------
+Item Level: 80
+--------
++10% to Fire Resistance (implicit)
+--------
++50 to maximum Life
+"""
+    item = parse_item_text(text)
+    assert item is not None
+    assert len(item.mods) == 2
+    assert item.mods[0].kind == "implicit"
+    assert item.mods[0].text == "+10% to Fire Resistance"
+    assert item.mods[0].values == [10]
+    assert item.mods[1].kind == "explicit"
+    assert item.mods[1].values == [50]
+
+
+def test_parse_rune_mod_kind_and_rune_suffix():
+    text = """Класс предмета: Перчатки
+Редкость: Редкий
+Тестовые перчатки
+Изысканные перчатки
+--------
+Уровень предмета: 80
+--------
++15% к сопротивлению огню (rune)
+"""
+    item = parse_item_text(text)
+    assert item is not None
+    assert len(item.mods) == 1
+    assert item.mods[0].kind == "rune"
+    assert item.mods[0].text == "+15% к сопротивлению огню"
+
+
+def test_parse_russian_unique_rarity_variants():
+    for value in ("Уникальный", "Уникум", "Уникальное", "Уникальный предмет"):
+        item = parse_item_text(f"Класс предмета: Перчатки\nРедкость: {value}\nСуставчатая смерть\nИзысканные перчатки\n")
+        assert item is not None
+        assert item.rarity == "unique"
+        assert item.name == "Суставчатая смерть"
+        assert item.base_type == "Изысканные перчатки"
