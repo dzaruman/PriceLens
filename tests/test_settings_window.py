@@ -7,6 +7,7 @@ from pricelens.settings_window import (
     format_fetched_at,
     interval_text,
     render_background,
+    update_button_action,
 )
 
 
@@ -51,3 +52,28 @@ def test_render_background_matches_panel_size_and_transparency():
 def test_render_background_scales():
     image = render_background("0.1.32", 1.25)
     assert image.size == (round(PANEL_W * 1.25), round(PANEL_H * 1.25))
+
+
+def test_update_button_action_offer_install_when_update_available():
+    assert update_button_action(
+        {
+            "update_available": True,
+            "latest_version": "0.1.46",
+            "update_status": "",
+            "update_busy": False,
+        }
+    ) == ("Обновить до v0.1.46 и перезапустить", "apply")
+    assert update_button_action(
+        {"update_available": False, "latest_version": "", "update_status": "", "update_busy": False}
+    ) == ("Проверить обновления", "check")
+    assert update_button_action(
+        {"update_available": False, "update_status": "Проверяю обновления…", "update_busy": False}
+    ) == ("Проверяю…", "busy")
+    assert update_button_action(
+        {
+            "update_available": True,
+            "latest_version": "0.1.46",
+            "update_status": "Скачивание обновления v0.1.46…",
+            "update_busy": True,
+        }
+    ) == ("Обновление…", "busy")

@@ -16,11 +16,14 @@ from pricelens.hotkey import (
     is_function_key,
     is_modifier_keysym,
     is_mouse_vk,
+    is_solo_key,
+    is_standalone_key,
     keyname_from_keysym,
     normalize_hotkey,
     parse_hotkey,
     spec_from_key,
     spec_from_mouse_button,
+    spec_from_vk,
 )
 
 
@@ -138,3 +141,57 @@ def test_listener_starts_mouse_button_polling():
     assert listener.spec == "MOUSE4"
     listener.stop()
     assert listener.spec is None
+
+
+def test_tilde_and_capslock_available_as_standalone_keys():
+    assert parse_hotkey("~") == (0, 0xC0)
+    assert normalize_hotkey("~") == "TILDE"
+    assert normalize_hotkey("`") == "TILDE"
+    assert normalize_hotkey("TILDE") == "TILDE"
+    assert normalize_hotkey("CapsLock") == "CAPSLOCK"
+    assert parse_hotkey("CapsLock") == (0, 0x14)
+    assert display_hotkey("TILDE") == "~"
+    assert display_hotkey("CAPSLOCK") == "Caps Lock"
+    assert display_hotkey("Shift+TILDE") == "Shift+~"
+
+
+def test_more_symbol_keys_supported_with_and_without_modifiers():
+    assert normalize_hotkey("Ctrl+~") == "Ctrl+TILDE"
+    assert normalize_hotkey("Alt+minus") == "Alt+MINUS"
+    assert normalize_hotkey("Shift+equal") == "Shift+EQUALS"
+    assert normalize_hotkey("Ctrl+bracketleft") == "Ctrl+LBRACKET"
+    assert normalize_hotkey("Ctrl+bracketright") == "Ctrl+RBRACKET"
+    assert normalize_hotkey("Ctrl+backslash") == "Ctrl+BACKSLASH"
+    assert normalize_hotkey("Ctrl+semicolon") == "Ctrl+SEMICOLON"
+    assert normalize_hotkey("Ctrl+apostrophe") == "Ctrl+QUOTE"
+    assert normalize_hotkey("Ctrl+comma") == "Ctrl+COMMA"
+    assert normalize_hotkey("Ctrl+period") == "Ctrl+PERIOD"
+    assert normalize_hotkey("Ctrl+slash") == "Ctrl+SLASH"
+    assert normalize_hotkey("Ctrl+NumLock") == "Ctrl+NUMLOCK"
+    assert normalize_hotkey("Ctrl+Menu") == "Ctrl+CONTEXTMENU"
+    assert display_hotkey("Ctrl+MINUS") == "Ctrl+-"
+    assert display_hotkey("CAPSLOCK") == "Caps Lock"
+
+
+def test_standalone_keys_allowed_but_plain_letters_not():
+    assert is_solo_key(0xC0)
+    assert is_solo_key(0x14)
+    assert is_standalone_key(0xC0)
+    assert is_standalone_key(0x77)
+    assert is_standalone_key(VK_MBUTTON)
+    assert not is_standalone_key(ord("A"))
+    assert normalize_hotkey("A") is None
+
+
+def test_spec_from_key_and_vk_recognize_tilde_and_capslock():
+    assert spec_from_key("Caps_Lock", 0) == "CAPSLOCK"
+    assert spec_from_key("Caps_Lock", 0, 0x14) == "CAPSLOCK"
+    assert spec_from_key("asciitilde", 0) == "TILDE"
+    assert spec_from_key("grave", MOD_SHIFT) == "Shift+TILDE"
+    assert spec_from_key("asciitilde", 0, 0xC0) == "TILDE"
+    assert spec_from_key("Cyrillic_io", 0) == "TILDE"
+    assert spec_from_key("a", 0, 0x41) is None
+    assert spec_from_vk(0xC0, 0) == "TILDE"
+    assert spec_from_vk(0x14, 0) == "CAPSLOCK"
+    assert spec_from_vk(0x41, 0) is None
+    assert spec_from_vk(0x41, MOD_CONTROL) == "Ctrl+A"

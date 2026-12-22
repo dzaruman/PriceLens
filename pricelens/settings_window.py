@@ -95,6 +95,18 @@ def format_fetched_at(fetched_at) -> str:
         return "—"
 
 
+def update_button_action(state: dict) -> tuple[str, str]:
+    status = str(state.get("update_status") or "").strip()
+    latest = str(state.get("latest_version") or "").strip()
+    if state.get("update_busy"):
+        return "Обновление…", "busy"
+    if state.get("update_available") and latest:
+        return f"Обновить до v{latest} и перезапустить", "apply"
+    if status == "Проверяю обновления…":
+        return "Проверяю…", "busy"
+    return "Проверить обновления", "check"
+
+
 def _load_font(candidates, size):
     for path in candidates:
         try:
@@ -249,13 +261,6 @@ def render_background(version: str = "", scale: float = 1.0, logo_path=None) -> 
     divider(432)
 
     draw.line([(P(159), P(92)), (P(159), P(418))], fill=(50, 42, 27, 255), width=max(1, P(1.0)))
-    draw.text(
-        (P(17), P(459)),
-        "Режим и клавиша применяются сразу · настройки сохраняются в config.json",
-        font=hint_font,
-        fill=DETAIL_FG,
-        anchor="lm",
-    )
 
     out_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
     if img.size != out_size:
@@ -268,10 +273,10 @@ class SettingsWindow:
         self,
         parent,
         get_state,
-        on_mode_change=None,
         on_hotkey_change=None,
         on_refresh_prices=None,
         on_check_updates=None,
+        on_apply_update=None,
         on_toggle_updates=None,
         on_open_url=None,
         on_close=None,
@@ -284,10 +289,10 @@ class SettingsWindow:
         self._tk = tk
         self._parent = parent
         self._get_state = get_state
-        self._on_mode_change = on_mode_change
         self._on_hotkey_change = on_hotkey_change
         self._on_refresh_prices = on_refresh_prices
         self._on_check_updates = on_check_updates
+        self._on_apply_update = on_apply_update
         self._on_toggle_updates = on_toggle_updates
         self._on_open_url = on_open_url
         self._on_close = on_close
@@ -547,6 +552,7 @@ class SettingsWindow:
             state.get("update_available"),
             state.get("latest_version"),
             state.get("update_status"),
+            state.get("update_busy"),
         )
 
     def _draw_sidebar(self) -> None:
@@ -581,82 +587,21 @@ class SettingsWindow:
         self._message = ""
         self._safe_render()
 
-    def _choose_mode(self, mode: str) -> None:
-        if mode != "hotkey":
-            return
-        if self._recording:
-            self._cancel_recording()
-        if self._on_mode_change is not None:
-            try:
-                self._on_mode_change(mode)
-            except Exception:
-                pass
-        self._safe_render()
-
-    def _option_card(self, x, y, w, h, title, desc, selected, callback, badge: str = "") -> None:
-        self._poly(
-            x,
-            y,
-            x + w,
-            y + h,
-            4,
-            fill=C_CARD_SEL if selected else C_CARD,
-            outline=C_NAME if selected else C_CARD_LINE,
-            width=1.0 if not selected else 1.4,
-        )
-        cx, cy = x + 18, y + 21
-        self._diamond(cx, cy, 6.5, fill="", outline=C_GOLD_BRIGHT if selected else "#8f7a52", width=1.4)
-        if selected:
-            self._diamond(cx, cy, 2.8, fill=C_GOLD_BRIGHT)
-        self._text(x + 34, y + 12, title, "Segoe UI", 12.5, C_TEXT, weight="bold")
-        desc_y = y + 33
-        if badge:
-            self._text(x + 34, y + 30, badge, "Segoe UI", 9, C_ERR, weight="bold")
-            desc_y = y + 47
-        self._text(x + 34, desc_y, desc, "Segoe UI", 10.5, C_MUTED, width=w - 34 - 11)
-        self._region(x, y, x + w, y + h, callback)
-
     def _draw_scan(self, state: dict) -> None:
         x0, x1 = 175, 583
-        mode = "hotkey"
         hotkey = display_hotkey(state.get("hotkey") or "Ctrl+F")
 
-        self._text(x0, 92, "Сканирование", "Palatino Linotype", 15.5, C_TEXT, weight="bold")
-        self._text(
-            x0,
-            117,
-            "Когда считывать экран и показывать цену предмета под курсором.",
-            "Segoe UI",
-            11,
-            C_MUTED,
-        )
+        self._text(x0, 92, "КЛАВИША ИЛИ КНОПКА МЫШИ", "Segoe UI", 9.5, C_GOLD, weight="bold")
+        self._line(x0 + 176, 99, x1, 99, C_SEP)
 
-        card_w = x1 - x0
-        card_y, card_h = 140, 96
-        self._option_card(
-            x0,
-            card_y,
-            card_w,
-            card_h,
-            "По кнопке",
-            "Только по нажатию клавиши или кнопки мыши: один снимок экрана на нажатие",
-            mode == "hotkey",
-            lambda: self._choose_mode("hotkey"),
-        )
-
-        self._text(x0, 250, "КЛАВИША ИЛИ КНОПКА МЫШИ", "Segoe UI", 9.5, C_GOLD, weight="bold")
-        self._line(x0 + 176, 257, x1, 257, C_SEP)
-
-        self._text(x0, 272, "Сканировать под курсором", "Segoe UI", 12.5, C_BODY)
+        self._text(x0, 114, "Сканировать под курсором", "Segoe UI", 12.5, C_BODY)
         if self._message:
             hint_text, hint_color = self._message, C_ERR
         elif self._recording:
             hint_text, hint_color = "Нажмите клавишу/кнопку · Esc — отмена", C_GOLD_BRIGHT
-        elif mode == "hotkey":
-            hint_text, hint_color = "Запуск выбранной клавишей/кнопкой", C_MUTED
         else:
-            hint_text, hint_color = "Понадобится, если выберете режим «По кнопке»", C_MUTED
-        self._text(x0, 292, hint_text, "Segoe UI", 10, hint_color)
+            hint_text, hint_color = "Запуск выбранной клавишей/кнопкой", C_MUTED
+        self._text(x0, 134, hint_text, "Segoe UI", 10, hint_color)
 
         if self._recording:
             kx0, kx1 = x1 - 190, x1
@@ -666,7 +611,7 @@ class SettingsWindow:
             kx0, kx1 = x1 - 132, x1
             key_label = hotkey
             key_family, key_size, key_weight, key_color = "Palatino Linotype", 12.5, "bold", C_TEXT
-        ky0, ky1 = 268, 302
+        ky0, ky1 = 110, 144
         self._poly(
             kx0,
             ky0,
@@ -689,17 +634,17 @@ class SettingsWindow:
         )
         self._region(kx0, ky0, kx1, ky1, self._toggle_recording)
 
-        self._line(x0, 314, x1, 314, C_SEP)
+        self._line(x0, 156, x1, 156, C_SEP)
 
-        self._text(x0, 324, "Обновлять цены", "Segoe UI", 12.5, C_BODY)
+        self._text(x0, 166, "Обновлять цены", "Segoe UI", 12.5, C_BODY)
         league = state.get("league") or "—"
-        self._text(x0, 344, f"poe.ninja, лига {league}", "Segoe UI", 10, C_MUTED, width=255)
+        self._text(x0, 186, f"poe.ninja, лига {league}", "Segoe UI", 10, C_MUTED, width=255)
         pill_w = 132
         px0 = x1 - pill_w
-        self._poly(px0, 328, x1, 356, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.0)
+        self._poly(px0, 170, x1, 198, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.0)
         self._text(
             (px0 + x1) / 2.0,
-            342,
+            184,
             interval_text(state.get("refresh_minutes", 10)),
             "Segoe UI",
             10.5,
@@ -707,9 +652,9 @@ class SettingsWindow:
             anchor="center",
         )
 
-        self._line(x0, 366, x1, 366, C_SEP)
+        self._line(x0, 208, x1, 208, C_SEP)
 
-        self._text(x0, 376, "Проверять обновления", "Segoe UI", 12.5, C_BODY)
+        self._text(x0, 218, "Проверять обновления", "Segoe UI", 12.5, C_BODY)
         check_min = state.get("update_check_minutes", 60)
         try:
             check_value = int(float(check_min))
@@ -718,13 +663,13 @@ class SettingsWindow:
         check_word = _plural(check_value, "минуту", "минуты", "минут")
         self._text(
             x0,
-            396,
+            238,
             f"При запуске и раз в {check_value} {check_word}",
             "Segoe UI",
             10,
             C_MUTED,
         )
-        self._draw_toggle(543, 384, bool(state.get("updates_enabled", True)), self._toggle_updates)
+        self._draw_toggle(543, 226, bool(state.get("updates_enabled", True)), self._toggle_updates)
 
     def _draw_toggle(self, x0, y0, on: bool, callback) -> None:
         w, h = 40, 19
@@ -840,13 +785,13 @@ class SettingsWindow:
             return "break"
         if is_modifier_keysym(event.keysym):
             return "break"
-        spec = spec_from_key(event.keysym)
+        spec = spec_from_key(event.keysym, vk=getattr(event, "keycode", None))
         if not spec:
             if event.keysym == "Escape":
                 self._cancel_recording()
                 self._message = ""
             else:
-                self._message = "Нужна F1–F24 или Ctrl/Alt/Shift+клавиша"
+                self._message = "Нужна F1–F24, спецклавиша или Ctrl/Alt/Shift+клавиша"
             self._safe_render()
             return "break"
         self._finish_recording(spec)
@@ -900,6 +845,14 @@ class SettingsWindow:
         self._refreshing = False
         self._safe_render()
 
+    def _update_button_action(self, state: dict):
+        label, kind = update_button_action(state)
+        if kind == "apply":
+            return label, self._apply_update
+        if kind == "check":
+            return label, self._check_updates
+        return label, lambda: None
+
     def _draw_updates(self, state: dict) -> None:
         x0 = 175
         self._text(x0, 92, "Обновления", "Palatino Linotype", 15.5, C_TEXT, weight="bold")
@@ -941,8 +894,9 @@ class SettingsWindow:
         self._line(x0, 336, 583, 336, C_SEP)
 
         status = str(state.get("update_status") or "").strip()
-        label = "Проверяю…" if status == "Проверяю обновления…" else "Проверить обновления"
-        self._button(175, 356, 367, 388, label, self._check_updates)
+        label, callback = self._update_button_action(state)
+        btn_x1 = max(367, min(583, 223 + int(len(label) * 8.5)))
+        self._button(175, 356, btn_x1, 388, label, callback)
         if status:
             self._text(175, 402, status, "Segoe UI", 10, C_MUTED, width=408)
 
@@ -950,6 +904,14 @@ class SettingsWindow:
         if self._on_check_updates is not None:
             try:
                 self._on_check_updates()
+            except Exception:
+                pass
+        self._safe_render()
+
+    def _apply_update(self) -> None:
+        if self._on_apply_update is not None:
+            try:
+                self._on_apply_update()
             except Exception:
                 pass
         self._safe_render()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from pricelens.config import SCAN_MODES, load_config, migrate_scan_mode, save_config
+from pricelens.config import load_config, migrate_scan_mode, save_config
 from pricelens.dictionary import Dictionary
 from pricelens.hotkey import (
     HotkeyListener,
@@ -691,7 +691,7 @@ def run(config_path: str = "config.json") -> None:
     game_title = cfg.get("game_title", "Path of Exile 2")
     idle_poll_ms = cfg.get("idle_poll_ms", 450)
     quit_event = threading.Event()
-    update_flag = {"available": False, "latest": "", "status_text": ""}
+    update_flag = {"available": False, "latest": "", "status_text": "", "busy": False}
 
     hover_settle_ms = float(cfg.get("hover_settle_ms", 100))
     hide_distance = int(cfg.get("hide_distance", 24))
@@ -824,13 +824,6 @@ def run(config_path: str = "config.json") -> None:
 
     listener = HotkeyListener(on_press=scan_event.set, on_error=on_hotkey_error)
 
-    def set_scan_mode(mode: str) -> None:
-        if mode not in SCAN_MODES:
-            return
-        cfg["scan_mode"] = mode
-        save_config(config_file, cfg)
-        configure_hotkey()
-
     def set_scan_hotkey(spec: str) -> None:
         norm = normalize_hotkey(spec)
         if not norm:
@@ -868,6 +861,7 @@ def run(config_path: str = "config.json") -> None:
             "update_available": bool(update_flag.get("available")),
             "latest_version": update_flag.get("latest") or "",
             "update_status": update_flag.get("status_text") or "",
+            "update_busy": bool(update_flag.get("busy")),
         }
 
     def settings_closed() -> None:
@@ -885,10 +879,10 @@ def run(config_path: str = "config.json") -> None:
             win = SettingsWindow(
                 overlay.root,
                 get_state=settings_state_snapshot,
-                on_mode_change=set_scan_mode,
                 on_hotkey_change=set_scan_hotkey,
                 on_refresh_prices=request_price_refresh,
                 on_check_updates=request_check if updates_enabled else None,
+                on_apply_update=request_update if updates_enabled else None,
                 on_toggle_updates=set_updates_enabled,
                 on_open_url=open_url,
                 on_close=settings_closed,
@@ -997,6 +991,7 @@ def run(config_path: str = "config.json") -> None:
         update_flag["available"] = bool(version and version != __version__)
         update_flag["latest"] = version or ""
         update_flag["status_text"] = presentation.get("status_text", "")
+        update_flag["busy"] = bool(presentation.get("busy"))
         if status == "available" and version and version != logged_update["version"]:
             logged_update["version"] = version
             print(f"Доступно обновление PriceLens v{version}", file=sys.stderr)

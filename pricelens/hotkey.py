@@ -36,6 +36,111 @@ MOUSE_LABELS = {
     "MOUSE5": "Мышь 5",
 }
 
+OEM_VK = {
+    "OEM_3": 0xC0,
+    "OEM_MINUS": 0xBD,
+    "OEM_PLUS": 0xBB,
+    "OEM_4": 0xDB,
+    "OEM_6": 0xDD,
+    "OEM_5": 0xDC,
+    "OEM_1": 0xBA,
+    "OEM_7": 0xDE,
+    "OEM_COMMA": 0xBC,
+    "OEM_PERIOD": 0xBE,
+    "OEM_2": 0xBF,
+}
+
+SOLO_VKS = frozenset(
+    list(OEM_VK.values())
+    + [
+        0x14,
+        0x90,
+        0x91,
+        0x2C,
+        0x13,
+        0x2D,
+        0x2E,
+        0x24,
+        0x23,
+        0x21,
+        0x22,
+        0x26,
+        0x28,
+        0x25,
+        0x27,
+        0x20,
+        0x09,
+        0x0D,
+        0x08,
+        0x5D,
+    ]
+    + list(range(0x60, 0x70))
+)
+
+KEY_LABELS = {
+    "TILDE": "~",
+    "MINUS": "-",
+    "EQUALS": "=",
+    "LBRACKET": "[",
+    "RBRACKET": "]",
+    "BACKSLASH": "\\",
+    "SEMICOLON": ";",
+    "QUOTE": "'",
+    "COMMA": ",",
+    "PERIOD": ".",
+    "SLASH": "/",
+    "CAPSLOCK": "Caps Lock",
+    "NUMLOCK": "Num Lock",
+    "SCROLLLOCK": "Scroll Lock",
+    "PAUSE": "Pause",
+    "PRINTSCREEN": "Print Screen",
+    "SPACE": "Пробел",
+    "TAB": "Tab",
+    "ENTER": "Enter",
+    "ESC": "Esc",
+    "BACKSPACE": "Backspace",
+    "INSERT": "Insert",
+    "DELETE": "Delete",
+    "HOME": "Home",
+    "END": "End",
+    "PAGEUP": "Page Up",
+    "PAGEDOWN": "Page Down",
+    "UP": "↑",
+    "DOWN": "↓",
+    "LEFT": "←",
+    "RIGHT": "→",
+    "CONTEXTMENU": "Menu",
+    "MULTIPLY": "Num *",
+    "ADD": "Num +",
+    "SUBTRACT": "Num -",
+    "DECIMAL": "Num .",
+    "DIVIDE": "Num /",
+}
+
+_SYMBOL_ALIASES = {
+    "~": "TILDE",
+    "`": "TILDE",
+    "-": "MINUS",
+    "_": "MINUS",
+    "=": "EQUALS",
+    "[": "LBRACKET",
+    "{": "LBRACKET",
+    "]": "RBRACKET",
+    "}": "RBRACKET",
+    "\\": "BACKSLASH",
+    "|": "BACKSLASH",
+    ";": "SEMICOLON",
+    ":": "SEMICOLON",
+    "'": "QUOTE",
+    '"': "QUOTE",
+    ",": "COMMA",
+    "<": "COMMA",
+    ".": "PERIOD",
+    ">": "PERIOD",
+    "/": "SLASH",
+    "?": "SLASH",
+}
+
 
 def _build_keys() -> dict[str, int]:
     keys: dict[str, int] = {}
@@ -66,6 +171,8 @@ def _build_keys() -> dict[str, int]:
             "PRINTSCREEN": 0x2C,
             "SCROLLLOCK": 0x91,
             "CAPSLOCK": 0x14,
+            "NUMLOCK": 0x90,
+            "CONTEXTMENU": 0x5D,
             "NUMPAD0": 0x60,
             "NUMPAD1": 0x61,
             "NUMPAD2": 0x62,
@@ -86,6 +193,17 @@ def _build_keys() -> dict[str, int]:
             "MOUSE3": VK_MBUTTON,
             "MOUSE4": VK_XBUTTON1,
             "MOUSE5": VK_XBUTTON2,
+            "TILDE": OEM_VK["OEM_3"],
+            "MINUS": OEM_VK["OEM_MINUS"],
+            "EQUALS": OEM_VK["OEM_PLUS"],
+            "LBRACKET": OEM_VK["OEM_4"],
+            "RBRACKET": OEM_VK["OEM_6"],
+            "BACKSLASH": OEM_VK["OEM_5"],
+            "SEMICOLON": OEM_VK["OEM_1"],
+            "QUOTE": OEM_VK["OEM_7"],
+            "COMMA": OEM_VK["OEM_COMMA"],
+            "PERIOD": OEM_VK["OEM_PERIOD"],
+            "SLASH": OEM_VK["OEM_2"],
         }
     )
     return keys
@@ -130,6 +248,33 @@ _KEY_ALIASES.update(
         "PRTSC": "PRINTSCREEN",
         "SCROLL": "SCROLLLOCK",
         "CAPS": "CAPSLOCK",
+        "CAPSLOCK": "CAPSLOCK",
+        "NUMLOCK": "NUMLOCK",
+        "MENU": "CONTEXTMENU",
+        "APPS": "CONTEXTMENU",
+        "CONTEXTMENU": "CONTEXTMENU",
+        "TILDE": "TILDE",
+        "GRAVE": "TILDE",
+        "BACKTICK": "TILDE",
+        "Ё": "TILDE",
+        "MINUS": "MINUS",
+        "HYPHEN": "MINUS",
+        "EQUALS": "EQUALS",
+        "EQUAL": "EQUALS",
+        "LBRACKET": "LBRACKET",
+        "LEFTBRACKET": "LBRACKET",
+        "BRACKETLEFT": "LBRACKET",
+        "RBRACKET": "RBRACKET",
+        "RIGHTBRACKET": "RBRACKET",
+        "BRACKETRIGHT": "RBRACKET",
+        "BACKSLASH": "BACKSLASH",
+        "SEMICOLON": "SEMICOLON",
+        "QUOTE": "QUOTE",
+        "APOSTROPHE": "QUOTE",
+        "COMMA": "COMMA",
+        "PERIOD": "PERIOD",
+        "DOT": "PERIOD",
+        "SLASH": "SLASH",
         "NUMPAD0": "NUMPAD0",
         "LMB": "MOUSE1",
         "LEFTBUTTON": "MOUSE1",
@@ -161,8 +306,6 @@ _TK_MODIFIER_KEYSYMS = {
     "Super_R",
     "Meta_L",
     "Meta_R",
-    "Caps_Lock",
-    "Num_Lock",
 }
 
 _TK_SPECIAL = {
@@ -188,6 +331,35 @@ _TK_SPECIAL = {
     "print": "PRINTSCREEN",
     "print_screen": "PRINTSCREEN",
     "scroll_lock": "SCROLLLOCK",
+    "caps_lock": "CAPSLOCK",
+    "num_lock": "NUMLOCK",
+    "menu": "CONTEXTMENU",
+    "grave": "TILDE",
+    "asciitilde": "TILDE",
+    "asciigrave": "TILDE",
+    "quoteleft": "TILDE",
+    "tilde": "TILDE",
+    "cyrillic_io": "TILDE",
+    "minus": "MINUS",
+    "underscore": "MINUS",
+    "equal": "EQUALS",
+    "plus": "EQUALS",
+    "bracketleft": "LBRACKET",
+    "braceleft": "LBRACKET",
+    "bracketright": "RBRACKET",
+    "braceright": "RBRACKET",
+    "backslash": "BACKSLASH",
+    "bar": "BACKSLASH",
+    "semicolon": "SEMICOLON",
+    "colon": "SEMICOLON",
+    "apostrophe": "QUOTE",
+    "quotedbl": "QUOTE",
+    "comma": "COMMA",
+    "less": "COMMA",
+    "period": "PERIOD",
+    "greater": "PERIOD",
+    "slash": "SLASH",
+    "question": "SLASH",
     "kp_0": "NUMPAD0",
     "kp_1": "NUMPAD1",
     "kp_2": "NUMPAD2",
@@ -216,6 +388,8 @@ _KEY_LOOKUP = {
     for key, canonical in _KEY_ALIASES.items()
     if canonical in KEYS
 }
+for _canonical, _vk in KEYS.items():
+    _KEY_LOOKUP.setdefault(_normalize_token(_canonical), _vk)
 
 
 def parse_hotkey(spec: str) -> tuple[int, int] | None:
@@ -224,11 +398,17 @@ def parse_hotkey(spec: str) -> tuple[int, int] | None:
     modifiers = 0
     vk = None
     for part in spec.split("+"):
+        raw = str(part).strip()
         norm = _normalize_token(part)
-        if not norm:
+        if not norm and raw not in _SYMBOL_ALIASES:
             continue
         if norm in _MODIFIER_LOOKUP:
             modifiers |= _MODIFIER_LOOKUP[norm]
+            continue
+        if raw in _SYMBOL_ALIASES:
+            if vk is not None:
+                return None
+            vk = KEYS[_SYMBOL_ALIASES[raw]]
             continue
         if norm in _KEY_LOOKUP:
             if vk is not None:
@@ -258,13 +438,22 @@ def is_mouse_vk(vk: int) -> bool:
     return int(vk) in MOUSE_VKS
 
 
+def is_solo_key(vk: int) -> bool:
+    return is_function_key(vk) or int(vk) in SOLO_VKS
+
+
+def is_standalone_key(vk: int) -> bool:
+    return is_mouse_vk(vk) or is_solo_key(vk)
+
+
 def display_hotkey(spec: str) -> str:
     if not isinstance(spec, str):
         return ""
     parts = []
     for part in spec.split("+"):
         token = part.strip()
-        parts.append(MOUSE_LABELS.get(token.upper(), token))
+        key = token.upper()
+        parts.append(MOUSE_LABELS.get(key) or KEY_LABELS.get(key) or token)
     return "+".join(parts)
 
 
@@ -295,7 +484,7 @@ def normalize_hotkey(spec: str) -> str | None:
     if parsed is None:
         return None
     modifiers, vk = parsed
-    if modifiers == 0 and not is_function_key(vk) and not is_mouse_vk(vk):
+    if modifiers == 0 and not is_standalone_key(vk):
         return None
     return format_hotkey(modifiers, vk)
 
@@ -344,18 +533,36 @@ def keyname_from_keysym(keysym: str) -> str | None:
     return None
 
 
-def spec_from_key(keysym: str, modifiers: int | None = None) -> str | None:
-    name = keyname_from_keysym(keysym)
-    if name is None:
+def spec_from_vk(vk: int, modifiers: int | None = None) -> str | None:
+    try:
+        vk = int(vk)
+    except (TypeError, ValueError):
         return None
-    vk = KEYS.get(name)
-    if vk is None:
+    if vk not in VK_TO_NAME:
         return None
     if modifiers is None:
         modifiers = modifiers_pressed()
-    if modifiers == 0 and not is_function_key(vk):
+    if modifiers == 0 and not is_standalone_key(vk):
         return None
     return format_hotkey(modifiers, vk)
+
+
+def spec_from_key(keysym: str, modifiers: int | None = None, vk: int | None = None) -> str | None:
+    if vk is not None:
+        spec = spec_from_vk(vk, modifiers)
+        if spec:
+            return spec
+    name = keyname_from_keysym(keysym)
+    if name is None:
+        return None
+    key_vk = KEYS.get(name)
+    if key_vk is None:
+        return None
+    if modifiers is None:
+        modifiers = modifiers_pressed()
+    if modifiers == 0 and not is_standalone_key(key_vk):
+        return None
+    return format_hotkey(modifiers, key_vk)
 
 
 def hotkey_error_text(code: int) -> str:
@@ -392,7 +599,7 @@ class HotkeyListener:
         else:
             modifiers = int(spec_or_modifiers)
             vk = int(vk)
-            if modifiers == 0 and not is_function_key(vk) and not is_mouse_vk(vk):
+            if modifiers == 0 and not is_standalone_key(vk):
                 return False
             spec = format_hotkey(modifiers, vk)
         if not spec:
