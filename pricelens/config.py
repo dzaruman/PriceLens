@@ -18,6 +18,7 @@ DEFAULTS = {
     "capture_size": [1500, 1000],
     "ocr_language": "ru",
     "ocr_scale": 1.25,
+    "ocr_scale_auto": True,
     "fuzzy_threshold": 0.88,
     "icon_threshold": 0.55,
     "title_box": [0.06, 0.02, 0.88, 0.12],

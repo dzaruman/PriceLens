@@ -23,6 +23,7 @@ from pricelens.screen import (
     cursor_pos,
     enable_dpi_awareness,
     is_game_foreground,
+    primary_monitor_size,
 )
 from pricelens.settings_window import SettingsWindow
 from pricelens.tray import Tray
@@ -244,6 +245,62 @@ MAX_RETRIES_AT_SPOT = 8
 FAST_POLL_MS = 60
 HOTKEY_POLL_MS = 15
 FALLBACK_OCR_SCALES = (1.5, 1.0, 1.25)
+BASE_OCR_SCALE = 1.25
+BASE_OCR_HEIGHT = 1440
+OCR_SCALE_MIN = 1.0
+OCR_SCALE_MAX = 1.7
+
+
+def scale_for_resolution(height: int, base_height: int = BASE_OCR_HEIGHT, width: int = 0) -> float:
+    """Масштаб OCR под разрешение экрана: на 1080p тултип мельче, чем на 1440p."""
+    try:
+        height = int(height or 0)
+    except (TypeError, ValueError):
+        height = 0
+    if height <= 0:
+        return BASE_OCR_SCALE
+    short_side = height
+    if width:
+        try:
+            short_side = min(int(width), height) or height
+        except (TypeError, ValueError):
+            short_side = height
+    scale = BASE_OCR_SCALE * float(base_height) / float(short_side)
+    scale = max(OCR_SCALE_MIN, min(OCR_SCALE_MAX, scale))
+    return round(scale, 2)
+
+
+def choose_ocr_scale(cfg: dict, width: int = 0, height: int = 0) -> float:
+    if not cfg.get("ocr_scale_auto", True):
+        try:
+            return float(cfg.get("ocr_scale", BASE_OCR_SCALE))
+        except (TypeError, ValueError):
+            return BASE_OCR_SCALE
+    return scale_for_resolution(height, width=width)
+
+
+def fallback_scales(primary: float) -> list[float]:
+    try:
+        primary = float(primary or 1.0)
+    except (TypeError, ValueError):
+        primary = 1.0
+    if primary > max(FALLBACK_OCR_SCALES):
+        candidates = [
+            min(OCR_SCALE_MAX, round(primary * 1.05, 2)),
+            round(primary * 0.85, 2),
+            1.0,
+        ]
+    else:
+        candidates = list(FALLBACK_OCR_SCALES)
+    out: list[float] = []
+    for alt in candidates:
+        if abs(alt - primary) < 0.02:
+            continue
+        alt = round(min(OCR_SCALE_MAX, max(OCR_SCALE_MIN, alt)), 2)
+        if any(abs(alt - s) < 0.02 for s in out):
+            continue
+        out.append(alt)
+    return out
 
 
 def manhattan(a, b) -> int:
@@ -549,9 +606,7 @@ def scan_frame(
     found = choose_title_candidate(lines, dictionary, threshold, frame_width=frame_width)
     if found:
         return found, lines
-    for alt in FALLBACK_OCR_SCALES:
-        if abs(alt - scale) < 1e-6:
-            continue
+    for alt in fallback_scales(scale):
         alt_lines = filter_dim_lines(frame, filter_lines_in_rect(ocr_fn(frame, language, alt), own_rect))
         alt_found = choose_title_candidate(alt_lines, dictionary, threshold, frame_width=frame_width)
         if alt_found:
@@ -682,6 +737,14 @@ def run(config_path: str = "config.json") -> None:
         save_config(config_file, cfg)
     cache_dir = PROJECT_ROOT / "cache"
 
+    screen_width, screen_height = primary_monitor_size()
+    ocr_scale = choose_ocr_scale(cfg, screen_width, screen_height)
+    print(
+        f"OCR масштаб {ocr_scale} (экран {screen_width}x{screen_height}, "
+        f"{'авто' if cfg.get('ocr_scale_auto', True) else 'вручную'})",
+        file=sys.stderr,
+    )
+
     engine = PriceEngine(cfg, cache_dir)
     engine.start()
     dictionary = _load_dictionary(cache_dir)
@@ -737,7 +800,7 @@ def run(config_path: str = "config.json") -> None:
         found, lines = scan_frame(
             frame,
             cfg["ocr_language"],
-            cfg.get("ocr_scale", 1.25),
+            ocr_scale,
             dictionary,
             cfg["fuzzy_threshold"],
             own_rect=own_rect,

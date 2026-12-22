@@ -6,7 +6,9 @@ from pricelens.app import (
     PriceEngine,
     can_scan_again,
     choose_anchor,
+    choose_ocr_scale,
     choose_title_candidate,
+    fallback_scales,
     cursor_moved,
     filter_dim_lines,
     filter_lines_in_rect,
@@ -15,6 +17,7 @@ from pricelens.app import (
     match_lines,
     plate_links,
     resolve_project_root,
+    scale_for_resolution,
     scan_frame,
     should_hide,
     should_hide_on_move,
@@ -635,3 +638,38 @@ def test_update_tray_presentation_states():
     assert error["busy"] is False and "disk full" in error["status_text"]
     long_error = update_tray_presentation({"status": "error", "error": "x" * 200})
     assert len(long_error["status_text"]) <= 90
+
+
+def test_scale_for_resolution_grows_on_smaller_screens():
+    assert scale_for_resolution(1080) == 1.67
+    assert scale_for_resolution(1440) == 1.25
+    assert scale_for_resolution(2160) == 1.0
+    assert scale_for_resolution(900) == 1.7
+    assert scale_for_resolution(0) == 1.25
+    assert scale_for_resolution(1440, width=3440) == 1.25
+    assert scale_for_resolution(1080, width=1920) == 1.67
+
+
+def test_choose_ocr_scale_respects_manual_override():
+    assert choose_ocr_scale({}, 1920, 1080) == 1.67
+    assert choose_ocr_scale({"ocr_scale_auto": True, "ocr_scale": 1.25}, 1920, 1080) == 1.67
+    assert choose_ocr_scale({"ocr_scale_auto": False, "ocr_scale": 1.1}, 1920, 1080) == 1.1
+
+
+def test_fallback_scales_for_1080p_start_near_auto_scale():
+    assert fallback_scales(1.67) == [1.7, 1.42, 1.0]
+    assert fallback_scales(1.25) == [1.5, 1.0]
+    assert fallback_scales(1.0) == [1.5, 1.25]
+
+
+def test_scan_frame_uses_auto_scales_for_1080p():
+    d = Dictionary({"gcp": "Призма камнереза"})
+    calls = []
+
+    def fake_ocr(frame, language, scale):
+        calls.append(scale)
+        return TOOLTIP_GCP_LINES if abs(scale - 1.7) < 1e-6 else []
+
+    found, _lines = scan_frame(object(), "ru", 1.67, d, 0.88, ocr_fn=fake_ocr)
+    assert found == ("gcp", TOOLTIP_GCP_LINES[0][1])
+    assert calls == [1.67, 1.7]

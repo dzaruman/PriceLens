@@ -1,6 +1,12 @@
 import numpy as np
 
-from pricelens.screen import crop_box, crop_rect_in_monitor, find_tooltip, title_matches
+from pricelens.screen import (
+    crop_box,
+    crop_rect_in_monitor,
+    find_tooltip,
+    primary_monitor_size,
+    title_matches,
+)
 
 
 def test_find_tooltip_detects_dark_box():
@@ -43,3 +49,8 @@ def test_crop_rect_stays_inside_cursor_monitor():
 
 def test_crop_rect_on_left_monitor_does_not_cross_into_primary():
     assert crop_rect_in_monitor((-100, 600), (1500, 1000), (-1920, 209, 1920, 1080)) == (-1500, 209, 1500, 1000)
+
+
+def test_primary_monitor_size_returns_positive_dimensions():
+    width, height = primary_monitor_size()
+    assert width > 0 and height > 0

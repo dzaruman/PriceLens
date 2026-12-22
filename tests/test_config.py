@@ -12,6 +12,7 @@ def test_defaults_include_hover_and_move_settings():
     assert DEFAULTS["hide_distance"] == 24
     assert DEFAULTS["retry_ms"] == 100
     assert DEFAULTS["ocr_scale"] == 1.25
+    assert DEFAULTS["ocr_scale_auto"] is True
 
 
 def test_defaults_include_update_settings():

@@ -52,6 +52,24 @@ def capture_region(left: int, top: int, width: int, height: int):
     return image.copy()
 
 
+def primary_monitor_size() -> tuple[int, int]:
+    try:
+        import win32api
+
+        width = int(win32api.GetSystemMetrics(0))
+        height = int(win32api.GetSystemMetrics(1))
+        if width > 0 and height > 0:
+            return width, height
+    except Exception:
+        pass
+    try:
+        monitors = _get_sct().monitors
+        mon = monitors[1] if len(monitors) > 1 else monitors[0]
+        return int(mon["width"]), int(mon["height"])
+    except Exception:
+        return 0, 0
+
+
 def monitor_rect_for_point(x: int, y: int) -> tuple[int, int, int, int]:
     try:
         import win32api
