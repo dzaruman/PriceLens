@@ -47,6 +47,12 @@ def test_crop_rect_stays_inside_cursor_monitor():
     assert crop_rect_in_monitor((2500, 1400), (1500, 1000), (0, 0, 2560, 1440)) == (1060, 440, 1500, 1000)
 
 
+def test_crop_rect_applies_offset_before_clamping():
+    assert crop_rect_in_monitor(
+        (880, 880), (1500, 1000), (0, 0, 2560, 1440), offset=(0, -550)
+    ) == (130, 0, 1500, 1000)
+
+
 def test_crop_rect_on_left_monitor_does_not_cross_into_primary():
     assert crop_rect_in_monitor((-100, 600), (1500, 1000), (-1920, 209, 1920, 1080)) == (-1500, 209, 1500, 1000)
 

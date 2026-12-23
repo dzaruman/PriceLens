@@ -206,9 +206,11 @@ def summarize_listings(listings, limit: int = 15, language: str = "ru", mod_stat
         seller = account.get("name") or entry.get("accountName") or ""
         indexed = entry.get("indexed") or ""
         seller_text = str(seller or "—")
+        currency_key = str(price.get("currency") or "").strip().lower()
         rows.append(
             {
                 "price": price_text or "—",
+                "currency": _CURRENCY_ALIASES.get(currency_key, currency_key),
                 "ilvl": ilvl,
                 "indexed": indexed,
                 "seller": seller_text,
@@ -304,10 +306,22 @@ class ModPriceChecker:
         exalted_per_div: float = 0.0,
         selected_stat_ids=None,
         stat_values=None,
+        selected_filters=None,
+        meta=None,
     ) -> ModPriceResult:
         item = parse_item_text(item_text)
         if item is None:
             return ModPriceResult(error="not_item")
+        if isinstance(meta, dict):
+            if meta.get("level") not in (None, ""):
+                try:
+                    item.item_level = int(meta.get("level"))
+                except (TypeError, ValueError):
+                    pass
+            if meta.get("rarity"):
+                item.rarity = str(meta.get("rarity")).lower()
+            if "corrupted" in meta:
+                item.corrupted = bool(meta.get("corrupted"))
         lang = "en" if str(language or "").lower().startswith("en") else "ru"
         total_mods = len(item.mods)
         plans = build_query_plans(
@@ -317,6 +331,8 @@ class ModPriceChecker:
             lang,
             selected_stat_ids=selected_stat_ids,
             stat_values=stat_values,
+            selected_filters=selected_filters,
+            meta=meta,
         )
         if not plans and item.is_unique:
             plans = fallback_unique_plans(item, self.base_types, lang)
@@ -333,7 +349,19 @@ class ModPriceChecker:
                 values_token = json.dumps(stat_values, sort_keys=True, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
                 values_token = str(stat_values)
-        cache_payload = f"{league}|{lang}|{item_text.strip()}|{selection_token}|{values_token}"
+        filters_token = "*"
+        if selected_filters is not None:
+            try:
+                filters_token = json.dumps(selected_filters, sort_keys=True, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                filters_token = str(selected_filters)
+        meta_token = "*"
+        if meta is not None:
+            try:
+                meta_token = json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                meta_token = str(meta)
+        cache_payload = f"{league}|{lang}|{item_text.strip()}|{selection_token}|{values_token}|{filters_token}|{meta_token}"
         key = hashlib.sha1(cache_payload.encode("utf-8")).hexdigest()
         try:
             ttl = max(0.0, float(self.config.get("trade_cache_minutes", 10) or 0) * 60.0)
@@ -368,13 +396,12 @@ class ModPriceChecker:
                 listings = client.fetch(ids[:15], search_id)
                 estimate = estimate_from_listings(listings, chaos_per_div, exalted_per_div)
                 rows = summarize_listings(listings, language=lang, mod_stats=self.mod_stats)
-                if estimate:
-                    result.price_div = estimate["median_div"]
-                    result.min_div = estimate["min_div"]
+                if rows:
                     result.listings = rows
+                    if estimate:
+                        result.price_div = estimate["median_div"]
+                        result.min_div = estimate["min_div"]
                     break
-                if rows and not result.listings:
-                    result.listings = rows
         if result.price_div is None and last_error:
             result.error = last_error
         if result.price_div is not None or result.total > 0:

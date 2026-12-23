@@ -225,6 +225,7 @@ def test_apply_script_replaces_app_files_and_preserves_user_data(tmp_path):
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=60,

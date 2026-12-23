@@ -18,6 +18,24 @@ _TAG_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DAMAGE_RANGE_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*[—–\-]\s*(\d+(?:[.,]\d+)?)"
+)
+_APS_RE = re.compile(r"(\d+(?:[.,]\d+)?)")
+_WEAPON_PHYSICAL_PREFIXES = ("physical damage:", "физический урон:")
+_WEAPON_ELEMENTAL_PREFIXES = (
+    "elemental damage:",
+    "урон от стихий:",
+    "урон от огня:",
+    "урон от холода:",
+    "урон от молнии:",
+    "урон от хаоса:",
+    "chaos damage:",
+    "хаотический урон:",
+)
+_WEAPON_APS_PREFIXES = ("attacks per second:", "атак в секунду:")
+_WEAPON_CRIT_PREFIXES = ("critical hit chance:", "шанс крит. попадания:")
+
 _RARITY_PREFIXES = ("rarity:", "редкость:")
 _CLASS_PREFIXES = ("item class:", "класс предмета:")
 
@@ -145,7 +163,17 @@ _META_PREFIXES = (
     "примечание:",
     "труп уровень:",
     "уровень талисмана:",
+    "вы не можете использовать этот предмет",
+    "you cannot use this item",
 )
+
+
+@dataclass
+class ModLine:
+    text: str
+    values: list[float] = field(default_factory=list)
+    raw: str = ""
+    kind: str = ""
 
 
 @dataclass
@@ -157,6 +185,12 @@ class ItemMod:
     name: str = ""
     tier: int | None = None
     raw: str = ""
+    lines: list[ModLine] = field(default_factory=list)
+
+    def stat_lines(self) -> list[ModLine]:
+        if self.lines:
+            return list(self.lines)
+        return [ModLine(text=self.text, values=list(self.values), raw=self.raw, kind=self.kind)]
 
 
 @dataclass
@@ -170,6 +204,11 @@ class Item:
     quality: int | None = None
     corrupted: bool = False
     mods: list[ItemMod] = field(default_factory=list)
+    physical_damage: tuple[float, float] | None = None
+    elemental_damages: list[tuple[float, float]] = field(default_factory=list)
+    chaos_damage: tuple[float, float] | None = None
+    attacks_per_second: float | None = None
+    crit_chance: float | None = None
 
     @property
     def is_unique(self) -> bool:
@@ -178,6 +217,32 @@ class Item:
     @property
     def is_rare(self) -> bool:
         return self.rarity == "rare"
+
+    @property
+    def is_weapon(self) -> bool:
+        return bool(
+            self.attacks_per_second
+            and (self.physical_damage or self.elemental_damages or self.chaos_damage)
+        )
+
+    def weapon_dps(self) -> dict | None:
+        """Расчётный ДПС оружия: общий, физический и стихийный."""
+        aps = self.attacks_per_second
+        if not aps or aps <= 0 or not self.is_weapon:
+            return None
+
+        def average(pair: tuple[float, float]) -> float:
+            return (pair[0] + pair[1]) / 2.0
+
+        physical = average(self.physical_damage) * aps if self.physical_damage else 0.0
+        elemental = sum(average(pair) for pair in self.elemental_damages) * aps
+        chaos = average(self.chaos_damage) * aps if self.chaos_damage else 0.0
+        total = physical + elemental + chaos
+        return {
+            "dps": round(total, 2),
+            "pdps": round(physical, 2),
+            "edps": round(elemental, 2),
+        }
 
     def explicit_mods(self) -> list[ItemMod]:
         return [mod for mod in self.mods if mod.kind != "implicit"]
@@ -205,6 +270,68 @@ def _is_meta_line(line: str) -> bool:
     if low in _FLAG_LINES:
         return True
     return low.startswith(_META_PREFIXES)
+
+
+def _parse_range(text: str) -> tuple[float, float] | None:
+    match = _DAMAGE_RANGE_RE.search(str(text or ""))
+    if not match:
+        return None
+    try:
+        low = float(match.group(1).replace(",", "."))
+        high = float(match.group(2).replace(",", "."))
+    except ValueError:
+        return None
+    return low, high
+
+
+def _parse_weapon_line(item: Item, line: str) -> None:
+    low = line.strip().lower()
+    if not low:
+        return
+    if low.startswith(_WEAPON_PHYSICAL_PREFIXES):
+        value = line.split(":", 1)[1] if ":" in line else line
+        rng = _parse_range(value)
+        if rng is not None:
+            item.physical_damage = rng
+    elif low.startswith(_WEAPON_ELEMENTAL_PREFIXES):
+        value = line.split(":", 1)[1] if ":" in line else line
+        if low.startswith(("урон от хаоса:", "chaos damage:", "хаотический урон:")):
+            rng = _parse_range(value)
+            if rng is not None:
+                item.chaos_damage = rng
+            return
+        for match in _DAMAGE_RANGE_RE.finditer(value):
+            rng = _parse_range(match.group(0))
+            if rng is not None:
+                item.elemental_damages.append(rng)
+    elif low.startswith(_WEAPON_APS_PREFIXES):
+        value = line.split(":", 1)[1] if ":" in line else line
+        match = _APS_RE.search(value)
+        if match:
+            try:
+                item.attacks_per_second = float(match.group(1).replace(",", "."))
+            except ValueError:
+                pass
+    elif low.startswith(_WEAPON_CRIT_PREFIXES):
+        value = line.split(":", 1)[1] if ":" in line else line
+        match = _APS_RE.search(value)
+        if match:
+            try:
+                item.crit_chance = float(match.group(1).replace(",", "."))
+            except ValueError:
+                pass
+
+
+def _consume_meta_line(item: Item, line: str) -> None:
+    level = _ITEM_LEVEL_RE.match(line)
+    if level:
+        item.item_level = int(level.group(1))
+        return
+    quality = _QUALITY_RE.match(line)
+    if quality:
+        item.quality = int(quality.group(1))
+        return
+    _parse_weapon_line(item, line)
 
 
 def _parse_header(line: str) -> dict | None:
@@ -271,6 +398,22 @@ def _make_mod(line: str, meta: dict | None = None) -> ItemMod | None:
     )
 
 
+def _make_mod_group(lines: list[str], meta: dict | None = None) -> ItemMod | None:
+    members: list[ItemMod] = []
+    for line in lines:
+        member = _make_mod(line, meta)
+        if member is not None:
+            members.append(member)
+    if not members:
+        return None
+    first = members[0]
+    first.lines = [
+        ModLine(text=member.text, values=list(member.values), raw=member.raw, kind=member.kind)
+        for member in members
+    ]
+    return first
+
+
 def parse_item_text(text: str) -> Item | None:
     if not isinstance(text, str) or not text.strip():
         return None
@@ -313,11 +456,26 @@ def parse_item_text(text: str) -> Item | None:
             item.item_class = line.split(":", 1)[1].strip()
         elif low.startswith(("rarity:", "редкость:")):
             continue
+        elif _is_meta_line(line):
+            continue
         else:
             header_rest.append(line)
 
     if not item.rarity:
         return None
+
+    content_sections = sections[1:]
+    if (
+        item.rarity in ("rare", "unique", "magic")
+        and len(header_rest) < 2
+        and content_sections
+    ):
+        candidate = content_sections[0]
+        if 1 <= len(candidate) <= 2 and all(
+            not _is_meta_line(line) and not line.strip().startswith("{") for line in candidate
+        ):
+            header_rest.extend(candidate)
+            content_sections = content_sections[1:]
 
     if len(header_rest) >= 2 and item.rarity in ("rare", "unique", "magic"):
         item.name, item.base_type = header_rest[0], header_rest[1]
@@ -326,7 +484,6 @@ def parse_item_text(text: str) -> Item | None:
         if item.rarity in ("rare", "unique", "magic"):
             item.name = header_rest[0]
 
-    content_sections = sections[1:]
     if (
         item.rarity == "unique"
         and len(content_sections) >= 2
@@ -339,33 +496,41 @@ def parse_item_text(text: str) -> Item | None:
         first = section[0].strip()
         if first.startswith("{"):
             pending: dict | None = None
+            group_lines: list[str] = []
+
+            def flush_group() -> None:
+                nonlocal group_lines
+                if group_lines:
+                    mod = _make_mod_group(group_lines, pending)
+                    if mod is not None:
+                        item.mods.append(mod)
+                group_lines = []
+
             for line in section:
                 header = _parse_header(line)
                 if header is not None:
+                    flush_group()
                     pending = header
                     continue
                 if pending is not None:
-                    mod = _make_mod(line, pending)
-                    if mod is not None:
-                        item.mods.append(mod)
-                    pending = None
-                    continue
+                    if line.lower() in _FLAG_LINES or _is_meta_line(line):
+                        flush_group()
+                        pending = None
+                    else:
+                        group_lines.append(line)
+                        continue
                 if line.lower() in _FLAG_LINES:
                     if "corrupt" in line.lower() or "оскверн" in line.lower():
                         item.corrupted = True
                     continue
                 low = line.lower()
                 if _is_meta_line(line):
-                    level = _ITEM_LEVEL_RE.match(line)
-                    if level:
-                        item.item_level = int(level.group(1))
-                    quality = _QUALITY_RE.match(line)
-                    if quality:
-                        item.quality = int(quality.group(1))
+                    _consume_meta_line(item, line)
                     continue
                 mod = _make_mod(line)
                 if mod is not None:
                     item.mods.append(mod)
+            flush_group()
             continue
 
         if _is_meta_line(first):
@@ -375,12 +540,7 @@ def parse_item_text(text: str) -> Item | None:
                     if "corrupt" in low or "оскверн" in low:
                         item.corrupted = True
                     continue
-                level = _ITEM_LEVEL_RE.match(line)
-                if level:
-                    item.item_level = int(level.group(1))
-                quality = _QUALITY_RE.match(line)
-                if quality:
-                    item.quality = int(quality.group(1))
+                _consume_meta_line(item, line)
             continue
 
         for line in section:
@@ -390,12 +550,7 @@ def parse_item_text(text: str) -> Item | None:
                     item.corrupted = True
                 continue
             if _is_meta_line(line):
-                level = _ITEM_LEVEL_RE.match(line)
-                if level:
-                    item.item_level = int(level.group(1))
-                quality = _QUALITY_RE.match(line)
-                if quality:
-                    item.quality = int(quality.group(1))
+                _consume_meta_line(item, line)
                 continue
             mod = _make_mod(line)
             if mod is not None:

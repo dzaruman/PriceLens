@@ -81,10 +81,38 @@ def test_build_query_plans_filters_by_selected_stat_ids():
         "ru",
         selected_stat_ids={"explicit.stat_3372524247"},
     )
-    assert [plan.name for plan in plans] == ["all_mods", "mods_presence", "base"]
+    assert [plan.name for plan in plans] == ["all_mods", "mods_presence"]
     stat_ids = [entry["id"] for entry in plans[0].query["stats"][0]["filters"]]
     assert stat_ids == ["explicit.stat_3372524247"]
     assert plans[0].matched == 1
+    assert all("stats" in plan.query for plan in plans)
+
+
+def test_mod_stats_match_respects_rune_kind():
+    stats = ModStats(
+        {
+            "stats": [
+                {
+                    "id": "attack_minimum_added_physical_damage",
+                    "better": 1,
+                    "matchers": {"ru": ["добавляет от # до # физического урона к атакам"]},
+                    "ids": {
+                        "explicit": "explicit.stat_3032590688",
+                        "rune": "rune.stat_3032590688",
+                        "desecrated": "desecrated.stat_3032590688",
+                    },
+                }
+            ]
+        }
+    )
+    assert stats.match("Добавляет от 5 до 12 физического урона к атакам", "ru", "rune").stat_id == "rune.stat_3032590688"
+    assert stats.match("Добавляет от 9 до 16 физического урона к атакам", "ru", "explicit").stat_id == "explicit.stat_3032590688"
+    assert stats.match("Добавляет от 9 до 16 физического урона к атакам", "ru", "desecrated").stat_id == "desecrated.stat_3032590688"
+    assert [match.kind for match in stats.lookup("Добавляет от 9 до 16 физического урона к атакам", "ru")] == [
+        "explicit",
+        "rune",
+        "desecrated",
+    ]
 
 
 def test_build_query_plans_with_empty_selection_returns_base_only():
@@ -160,6 +188,143 @@ def test_build_mod_options_prefills_value_bounds_from_roll():
     assert options[0].max_text == ""
 
 
+DESECRATED_HYBRID_RU = """Класс предмета: Двуручные мечи
+Редкость: Редкий
+Вражеский секач
+Меч предков
+--------
+Уровень предмета: 77
+--------
+{ Префикс "Гладиаторский" (Уровень: 6) — Урон, Физический, Атака }
+29(25-34)% увеличение физического урона
+--------
+{ Очернённый префикс "Точный" (Уровень: 8) — Урон, Физический, Атака }
+45(40-49)% увеличение физического урона
++70(60-79) к меткости
+--------
+Осквернено
+"""
+
+HYBRID_STATS = ModStats(
+    {
+        "stats": [
+            {
+                "id": "local_physical_damage_+%",
+                "better": 1,
+                "matchers": {"ru": ["#% увеличение физического урона"]},
+                "ids": {
+                    "explicit": "explicit.stat_phys",
+                    "desecrated": "desecrated.stat_phys",
+                },
+            },
+            {
+                "id": "local_accuracy_rating",
+                "better": 1,
+                "matchers": {"ru": ["# к меткости"]},
+                "ids": {
+                    "explicit": "explicit.stat_acc",
+                    "desecrated": "desecrated.stat_acc",
+                },
+            },
+        ]
+    }
+)
+
+
+def test_build_mod_options_groups_hybrid_mod_into_one_block():
+    from pricelens import mod_menu
+
+    item = parse_item_text(DESECRATED_HYBRID_RU)
+    options = build_mod_options(item, HYBRID_STATS, "ru")
+    assert len(options) == 2
+    hybrid = options[1]
+    assert hybrid.kind == "desecrated"
+    assert hybrid.affix == "prefix"
+    assert hybrid.tier == 8
+    assert [stat.text for stat in hybrid.stats] == [
+        "45% увеличение физического урона",
+        "+70 к меткости",
+    ]
+    assert [stat.stat_id for stat in hybrid.stats] == [
+        "desecrated.stat_phys",
+        "desecrated.stat_acc",
+    ]
+    assert hybrid.matched is True
+    assert hybrid.selected is True
+    assert [stat.min_text for stat in hybrid.stats] == ["45", "70"]
+
+    filters = selected_filters(options)
+    assert filters == [
+        {
+            "stat_id": "explicit.stat_phys",
+            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "min": 45.0,
+            "max": None,
+        },
+        {
+            "stat_id": "explicit.stat_acc",
+            "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
+            "min": 70.0,
+            "max": None,
+        },
+    ]
+    assert selected_stat_ids(options) == {
+        "explicit.stat_phys",
+        "desecrated.stat_phys",
+        "explicit.stat_acc",
+        "desecrated.stat_acc",
+    }
+
+    hybrid.selected = False
+    assert selected_filters(options) == [
+        {
+            "stat_id": "explicit.stat_phys",
+            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "min": 29.0,
+            "max": None,
+        }
+    ]
+
+    hybrid.selected = True
+    for stat in hybrid.stats:
+        stat.selected = True
+    hybrid.stats[1].selected = False
+    assert selected_filters(options) == [
+        {
+            "stat_id": "explicit.stat_phys",
+            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "min": 45.0,
+            "max": None,
+        },
+    ]
+    assert selected_stat_ids(options) == {
+        "explicit.stat_phys",
+        "desecrated.stat_phys",
+    }
+
+    hybrid.stats[0].selected = False
+    hybrid.stats[1].selected = True
+    assert selected_filters(options) == [
+        {
+            "stat_id": "explicit.stat_phys",
+            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "min": 29.0,
+            "max": None,
+        },
+        {
+            "stat_id": "explicit.stat_acc",
+            "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
+            "min": 70.0,
+            "max": None,
+        },
+    ]
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    assert menu._meta_text(hybrid) == "очернённый префикс · ур. 8"
+    assert menu._meta_text(options[0]) == "префикс · ур. 6"
+
+
 def test_selected_filters_parses_min_max_and_skips_unmatched():
     item = parse_item_text(RARE_RU)
     options = build_mod_options(item, MOD_STATS, "ru")
@@ -167,8 +332,18 @@ def test_selected_filters_parses_min_max_and_skips_unmatched():
     options[0].max_text = "90,5"
     filters = selected_filters(options)
     assert filters == [
-        {"stat_id": "explicit.stat_3299347043", "min": 50.0, "max": 90.5},
-        {"stat_id": "explicit.stat_3372524247", "min": 30.0, "max": None},
+        {
+            "stat_id": "explicit.stat_3299347043",
+            "stat_ids": ["explicit.stat_3299347043"],
+            "min": 50.0,
+            "max": 90.5,
+        },
+        {
+            "stat_id": "explicit.stat_3372524247",
+            "stat_ids": ["explicit.stat_3372524247"],
+            "min": 30.0,
+            "max": None,
+        },
     ]
     options[1].selected = False
     assert len(selected_filters(options)) == 1
@@ -407,6 +582,60 @@ class _FakeWindow:
     pass
 
 
+def test_build_query_plans_level_filter_is_in_type_filters():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        meta={"level": 77, "rarity": "rare", "corrupted": False},
+    )
+    assert plans
+    filters = plans[0].query["filters"]
+    assert filters["type_filters"]["filters"]["ilvl"] == {"min": 77}
+    assert filters["type_filters"]["filters"]["rarity"]["option"] == "rare"
+    assert filters["misc_filters"]["filters"]["corrupted"]["option"] == "false"
+    assert "ilvl" not in filters["misc_filters"]["filters"]
+
+
+def test_summarize_listings_includes_currency_for_icon():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {"price": {"amount": 2, "currency": "divine"}, "account": {"name": "S"}},
+                "item": {"ilvl": 80},
+            }
+        ]
+    )
+    assert rows[0]["currency"] == "divine"
+
+
+def test_search_button_opens_trade_url_only_when_result_ready():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._search_in_flight = False
+    menu._result = ModPriceResult(
+        total=1,
+        search_url="https://www.pathofexile.com/trade2/search/poe2/Standard/abc",
+    )
+    opened = []
+    menu._on_open_url = opened.append
+    menu._open_result_search()
+    assert opened == ["https://www.pathofexile.com/trade2/search/poe2/Standard/abc"]
+
+    menu._result = None
+    menu._open_result_search()
+    assert len(opened) == 1
+
+    menu._result = ModPriceResult(total=1, search_url="https://example.test/search")
+    menu._search_in_flight = True
+    assert menu._current_search_url() == ""
+    menu._open_result_search()
+    assert len(opened) == 1
+
+
 def test_mod_menu_contains_point_includes_menu_and_listing(monkeypatch):
     from pricelens import mod_menu
 
@@ -441,3 +670,119 @@ def test_mod_menu_contains_point_includes_menu_and_listing(monkeypatch):
     monkeypatch.setattr(mod_menu, "_cursor_screen_pos", lambda: (300, 300))
     menu._check_outside_click()
     assert menu._closed is True
+
+
+def test_toggling_mod_in_properties_window_schedules_search_instead_of_starting_immediately():
+    from pricelens import mod_menu
+
+    item = parse_item_text(DESECRATED_HYBRID_RU)
+    options = build_mod_options(item, HYBRID_STATS, "ru")
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._options = options
+    menu._language = "ru"
+    menu._search_in_flight = False
+    menu._closed = False
+    menu._render = lambda: None
+    calls = []
+    menu._schedule_auto_search = lambda delay_ms=mod_menu.AUTO_SEARCH_DELAY_MS: calls.append("schedule")
+    menu._start_search = lambda: calls.append("search")
+    menu._make_toggle(options[0])()
+    menu._toggle_stat(options[1], options[1].stats[0])
+    assert calls == ["schedule", "schedule"]
+
+
+def test_auto_search_debounce_cancels_previous_timer():
+    from pricelens import mod_menu
+
+    class FakeWindow:
+        def __init__(self):
+            self.jobs = {}
+            self.counter = 0
+
+        def after(self, delay, callback):
+            self.counter += 1
+            job = f"job{self.counter}"
+            self.jobs[job] = (delay, callback)
+            return job
+
+        def after_cancel(self, job):
+            self.jobs.pop(job, None)
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._closed = False
+    menu._auto_job = None
+    menu.window = FakeWindow()
+    calls = []
+    menu._start_search = lambda: calls.append("search")
+    menu._schedule_auto_search()
+    menu._schedule_auto_search()
+    menu._schedule_auto_search()
+    assert len(menu.window.jobs) == 1
+    delay, callback = next(iter(menu.window.jobs.values()))
+    assert delay == mod_menu.AUTO_SEARCH_DELAY_MS
+    callback()
+    assert calls == ["search"]
+
+
+def test_search_started_while_in_flight_reruns_after_result():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._result = None
+    menu._search_in_flight = True
+    menu._auto_pending = False
+    menu._auto_job = None
+    menu._closed = False
+    menu._sync_listing = lambda **kwargs: None
+    scheduled = []
+    menu._schedule_auto_search = lambda delay_ms=mod_menu.AUTO_SEARCH_DELAY_MS: scheduled.append(delay_ms)
+    menu._start_search()
+    assert menu._auto_pending is True
+    result = ModPriceResult(total=0)
+    menu._error_text = lambda result: "Цена не найдена"
+    menu._result_lines = lambda: ("", "")
+    menu._apply_result(result)
+    assert menu._auto_pending is False
+    assert scheduled == [mod_menu.AUTO_SEARCH_RETRY_MS]
+
+
+def test_apply_result_sends_only_matched_mods_without_price_to_listing_window():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._result = None
+    menu._search_in_flight = True
+    menu._price_text_fn = lambda result: "3.5 div"
+    menu._info_text_fn = lambda result: "Лотов: 4 · Модов: 1/2"
+    menu._error_text = lambda result: "Цена не найдена"
+    received = []
+    menu._sync_listing = lambda **kwargs: received.append(kwargs)
+    result = ModPriceResult(total=4, price_div=3.5, matched_mods=1, total_mods=2, plan="all_mods")
+    menu._apply_result(result)
+    assert received == [
+        {
+            "rows": [],
+            "status": "",
+            "searching": False,
+            "info_line": "Лотов: 4 · Модов: 1/2",
+        }
+    ]
+
+
+def test_meta_payload_includes_base_toggle():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._meta = {"level": "77", "rarity": "rare", "corrupted": False, "base": True}
+    menu._dps_vars = {}
+    payload = menu.meta_payload()
+    assert payload["base"] is True
+    assert payload["level"] == 77
+
+    menu._render = lambda: None
+    menu._schedule_auto_search = lambda: None
+    menu._toggle_base()
+    assert menu._meta["base"] is False
+    assert menu.meta_payload()["base"] is False

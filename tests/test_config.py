@@ -16,6 +16,7 @@ def test_missing_file_returns_defaults(tmp_path):
 
 
 def test_defaults_include_hover_and_move_settings():
+    assert DEFAULTS["capture_offset"] == [0, -550]
     assert DEFAULTS["hover_settle_ms"] == 50
     assert DEFAULTS["hide_distance"] == 24
     assert DEFAULTS["retry_ms"] == 100

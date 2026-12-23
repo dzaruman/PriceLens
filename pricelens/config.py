@@ -17,6 +17,7 @@ DEFAULTS = {
     "hide_distance": 24,
     "retry_ms": 100,
     "capture_size": [1500, 1000],
+    "capture_offset": [0, -550],
     "game_language": "ru",
     "ocr_scale": 1.25,
     "ocr_scale_auto": True,

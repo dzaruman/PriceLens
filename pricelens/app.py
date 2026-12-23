@@ -330,6 +330,29 @@ BASE_OCR_SCALE = 1.25
 BASE_OCR_HEIGHT = 1440
 OCR_SCALE_MIN = 1.0
 OCR_SCALE_MAX = 1.7
+CLIPBOARD_READ_TIMEOUT = 0.4
+
+
+def match_clipboard_item(text: str, dictionary, threshold: float = 0.88) -> str | None:
+    """Найти id предмета по названию из скопированного текста предмета (без модов)."""
+    if dictionary is None or not isinstance(text, str) or not text.strip():
+        return None
+    item = parse_item_text(text)
+    if item is None:
+        return None
+    names: list[str] = []
+    for value in (item.base_type, item.name):
+        value = (value or "").strip()
+        if value and value not in names:
+            names.append(value)
+    best_id = None
+    best_score = -1.0
+    for name in names:
+        for item_id, score in dictionary.lookup(name, threshold):
+            if score > best_score:
+                best_score = score
+                best_id = item_id
+    return best_id
 
 
 def scale_for_resolution(height: int, base_height: int = BASE_OCR_HEIGHT, width: int = 0) -> float:
@@ -891,9 +914,77 @@ def run(config_path: str = "config.json") -> None:
     def reset_show() -> None:
         reset_show_state(state)
 
+    def show_known_item(item_id, anchor, title_box, cursor, now) -> bool:
+        language = engine.language()
+        text = engine.plate_text(item_id)
+        name = engine.name(item_id, language)
+        if not text or not name:
+            return False
+        state["attempts"] = 0
+        if title_box is not None:
+            title_now, anchor_now = choose_anchor(
+                state["shown"],
+                state["item_id"],
+                state["title"],
+                state["anchor"],
+                item_id,
+                title_box,
+                anchor,
+            )
+        else:
+            title_now, anchor_now = None, None
+        if not state["shown"] or state["item_id"] != item_id:
+            state["plate_cursor"] = cursor
+            state["shown_pos"] = cursor
+        state["title"] = title_now
+        state["anchor"] = anchor_now
+        state["item_id"] = item_id
+        plate = engine.plate_data()
+        links = plate_links(plate["links"], plate.get("fetched_at"), language)
+        currency = engine.price_currency(item_id)
+        icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
+        overlay.show(
+            format_label(name, text),
+            anchor_now,
+            state["plate_cursor"],
+            detail=plate["detail"],
+            links=links,
+            icon=icon,
+            version=display_version(),
+            update_available=update_flag["available"],
+        )
+        state["shown"] = True
+        state["last_seen"] = now
+        state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
+        return True
+
+    def scan_clipboard_name(cursor, now) -> bool:
+        """Прочитать название предмета из буфера (Ctrl+C) и найти его в локальном словаре."""
+        try:
+            clipboard_text = fetch_item_text(
+                timeout=CLIPBOARD_READ_TIMEOUT, restore=True
+            )
+        except Exception as exc:
+            print(f"Ошибка чтения предмета из буфера: {exc}", file=sys.stderr)
+            clipboard_text = None
+        item_id = match_clipboard_item(
+            clipboard_text or "", dictionary, cfg["fuzzy_threshold"]
+        )
+        if not item_id:
+            return False
+        return show_known_item(item_id, None, None, cursor, now)
+
     def scan_and_show(cursor, now) -> bool:
-        """Снять область вокруг курсора, распознать предмет и показать плашку."""
-        frame, (left, top) = capture_around_cursor(cursor, tuple(cfg["capture_size"]))
+        """Прочитать название из буфера (Ctrl+F), при неудаче — OCR области вокруг курсора."""
+        if scan_clipboard_name(cursor, now):
+            return True
+        try:
+            capture_offset = tuple(int(v) for v in (cfg.get("capture_offset") or (0, -550)))
+        except (TypeError, ValueError):
+            capture_offset = (0, -550)
+        frame, (left, top) = capture_around_cursor(
+            cursor, tuple(cfg["capture_size"]), capture_offset
+        )
         own_rect = None
         if state["shown"] and state["plate"] is not None:
             own_rect = (
@@ -915,47 +1006,14 @@ def run(config_path: str = "config.json") -> None:
         text = None
         if found:
             item_id = found[0]
-            language = engine.language()
             text = engine.plate_text(item_id)
-            name = engine.name(item_id, language)
-            if text and name:
-                state["attempts"] = 0
+            if text:
                 bbox = tooltip_bbox(found[1], lines)
                 new_anchor = (bbox[0] + left, bbox[1] + top, bbox[2], bbox[3])
                 new_title = (found[1][0] + left, found[1][1] + top, found[1][2], found[1][3])
-                title_now, anchor_now = choose_anchor(
-                    state["shown"],
-                    state["item_id"],
-                    state["title"],
-                    state["anchor"],
-                    item_id,
-                    new_title,
-                    new_anchor,
+                shown_now = show_known_item(
+                    item_id, new_anchor, new_title, cursor, now
                 )
-                if not state["shown"] or state["item_id"] != item_id:
-                    state["plate_cursor"] = cursor
-                    state["shown_pos"] = cursor
-                state["title"] = title_now
-                state["anchor"] = anchor_now
-                state["item_id"] = item_id
-                plate = engine.plate_data()
-                links = plate_links(plate["links"], plate.get("fetched_at"), language)
-                currency = engine.price_currency(item_id)
-                icon = cache_dir / "icons" / f"{currency}.webp" if currency else None
-                overlay.show(
-                    format_label(name, text),
-                    anchor_now,
-                    state["plate_cursor"],
-                    detail=plate["detail"],
-                    links=links,
-                    icon=icon,
-                    version=display_version(),
-                    update_available=update_flag["available"],
-                )
-                state["shown"] = True
-                state["last_seen"] = now
-                state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
-                shown_now = True
         if cfg.get("debug"):
             title_crop = None
             if found:
@@ -1201,7 +1259,7 @@ def run(config_path: str = "config.json") -> None:
             except Exception:
                 pass
 
-    def start_mod_menu_check(window, item_text: str, language: str, league: str, filters) -> None:
+    def start_mod_menu_check(window, item_text: str, language: str, league: str, filters, meta=None) -> None:
         if mod_busy.is_set():
             window.post_result(ModPriceResult(error="busy"))
             return
@@ -1227,8 +1285,8 @@ def run(config_path: str = "config.json") -> None:
                     league=league,
                     chaos_per_div=chaos,
                     exalted_per_div=exalted,
-                    selected_stat_ids=selected_ids,
-                    stat_values=stat_values,
+                    selected_filters=filters,
+                    meta=meta,
                 )
             except Exception as exc:
                 print(f"Ошибка прайс-чека модов: {exc}", file=sys.stderr)
@@ -1260,8 +1318,16 @@ def run(config_path: str = "config.json") -> None:
             subtitle = f"{item.name} · {item.base_type}" if item.name and item.name != item.base_type else item.base_type
         else:
             subtitle = item.name or ""
+        item_meta = {
+            "level": item.item_level,
+            "rarity": item.rarity or "rare",
+            "corrupted": bool(item.corrupted),
+        }
+        weapon_dps = item.weapon_dps()
+        if weapon_dps:
+            item_meta["weapon"] = weapon_dps
 
-        def on_search(filters) -> None:
+        def on_search(filters, meta=None) -> None:
             window = mod_menu_state.get("window")
             if window is None:
                 return
@@ -1271,6 +1337,7 @@ def run(config_path: str = "config.json") -> None:
                 language_cfg,
                 league,
                 filters,
+                meta or item_meta,
             )
 
         def price_text_fn(result) -> str:
@@ -1304,6 +1371,7 @@ def run(config_path: str = "config.json") -> None:
                 info_text_fn=info_text_fn,
                 cursor=cursor_pos(),
                 version=display_version(),
+                item_meta=item_meta,
             )
         except Exception as exc:
             print(f"Не удалось открыть меню модов: {exc}", file=sys.stderr)

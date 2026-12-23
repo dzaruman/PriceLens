@@ -84,9 +84,15 @@ def monitor_rect_for_point(x: int, y: int) -> tuple[int, int, int, int]:
 
 
 def crop_rect_in_monitor(
-    cursor: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]
+    cursor: tuple[int, int],
+    size: tuple[int, int],
+    monitor: tuple[int, int, int, int],
+    offset: tuple[int, int] = (0, 0),
 ) -> tuple[int, int, int, int]:
     cx, cy = cursor
+    ox, oy = offset
+    cx = int(cx) + int(ox)
+    cy = int(cy) + int(oy)
     w, h = size
     mon_left, mon_top, mon_w, mon_h = monitor
     left = cx - w // 2
@@ -96,9 +102,11 @@ def crop_rect_in_monitor(
     return int(left), int(top), int(w), int(h)
 
 
-def capture_around_cursor(cursor: tuple[int, int], size: tuple[int, int]):
+def capture_around_cursor(
+    cursor: tuple[int, int], size: tuple[int, int], offset: tuple[int, int] = (0, 0)
+):
     monitor = monitor_rect_for_point(cursor[0], cursor[1])
-    left, top, w, h = crop_rect_in_monitor(cursor, size, monitor)
+    left, top, w, h = crop_rect_in_monitor(cursor, size, monitor, offset)
     frame = capture_region(left, top, w, h)
     return frame, (left, top)
 

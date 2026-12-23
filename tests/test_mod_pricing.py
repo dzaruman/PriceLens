@@ -140,4 +140,36 @@ def test_check_returns_total_without_price_when_fetch_gives_no_prices():
     result = checker.check(RARE_RU, league="Standard", chaos_per_div=20, exalted_per_div=300)
     assert result.price_div is None
     assert result.total == 2
-    assert result.plan == "base"
+    assert result.plan == "all_mods"
+    assert len(result.listings) == 1
+    assert len(client.searches) == 1
+
+
+def test_check_never_falls_back_to_modless_query_when_mods_selected():
+    client = FakeClient(
+        [
+            {"id": "q1", "total": 0, "result": []},
+            {"id": "q2", "total": 0, "result": []},
+            {"id": "q3", "total": 0, "result": []},
+            {"id": "q4", "total": 99, "result": ["z"]},
+        ],
+        listings=LISTINGS,
+    )
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BASE_TYPES, client=client)
+    result = checker.check(
+        RARE_RU,
+        league="Standard",
+        chaos_per_div=20,
+        exalted_per_div=300,
+        selected_filters=[
+            {"stat_id": "explicit.stat_3299347043", "min": 70.0, "max": None},
+        ],
+        meta={"level": 80, "rarity": "rare", "corrupted": False},
+    )
+    assert result.total == 0
+    assert result.price_div is None
+    assert len(client.searches) == 3
+    for query in client.searches:
+        assert query["type"] == "Gold Ring"
+        stat_ids = [entry["id"] for entry in query["stats"][0]["filters"]]
+        assert stat_ids == ["explicit.stat_3299347043"]

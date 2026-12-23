@@ -15,7 +15,7 @@ class FakeClipboard:
         return True
 
 
-def _run_fetch(clipboard, on_send, timeout=0.5, poll=0.05, write_ok=True):
+def _run_fetch(clipboard, on_send, timeout=0.5, poll=0.05, write_ok=True, restore=False):
     now = {"t": 0.0}
 
     def sleep(seconds):
@@ -43,6 +43,7 @@ def _run_fetch(clipboard, on_send, timeout=0.5, poll=0.05, write_ok=True):
         send=send,
         sleep=sleep,
         clock=clock,
+        restore=restore,
     )
 
 
@@ -67,6 +68,16 @@ def test_fetch_item_text_accepts_same_item_copied_twice():
     clipboard = FakeClipboard(item_text)
     result = _run_fetch(clipboard, lambda cb: setattr(cb, "text", item_text))
     assert result == item_text
+
+
+def test_fetch_item_text_restore_returns_copied_text_and_restores_clipboard():
+    item_text = "Item Class: Stackable Currency\nRarity: Currency\nSoul Core of Azcapa\n"
+    clipboard = FakeClipboard("old clipboard")
+    result = _run_fetch(
+        clipboard, lambda cb: setattr(cb, "text", item_text), restore=True
+    )
+    assert result == item_text
+    assert clipboard.text == "old clipboard"
 
 
 def test_fetch_item_text_returns_none_when_clipboard_unwritable():

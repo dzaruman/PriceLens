@@ -91,7 +91,7 @@ def test_match_mods_matches_russian_mods_with_trade_ids():
 def test_build_query_plans_for_rare_builds_progressive_queries():
     item = parse_item_text(RARE_RU)
     plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru")
-    assert [plan.name for plan in plans] == ["all_mods", "mods_presence", "base"]
+    assert [plan.name for plan in plans] == ["all_mods", "mods_presence"]
     first = plans[0].query
     assert first["type"] == "Gold Ring"
     assert first["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
@@ -102,7 +102,28 @@ def test_build_query_plans_for_rare_builds_progressive_queries():
         "value": {"min": 70.0},
     }
     assert "value" not in plans[1].query["stats"][0]["filters"][0]
-    assert "stats" not in plans[2].query
+    assert all(plan.query["type"] == "Gold Ring" and "stats" in plan.query for plan in plans)
+
+
+def test_build_query_plans_relaxes_ilvl_but_keeps_selected_mods():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        meta={"level": 80, "rarity": "rare", "corrupted": False},
+    )
+    assert [plan.name for plan in plans] == ["all_mods", "mods_presence", "mods_without_ilvl"]
+    relaxed = plans[2].query
+    assert relaxed["type"] == "Gold Ring"
+    assert "ilvl" not in relaxed["filters"].get("type_filters", {}).get("filters", {})
+    assert relaxed["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
+    assert [entry["id"] for entry in relaxed["stats"][0]["filters"]] == [
+        "explicit.stat_3299347043",
+        "explicit.stat_3372524247",
+    ]
+    assert all("value" not in entry for entry in relaxed["stats"][0]["filters"])
 
 
 def test_build_query_plans_for_unique_uses_name_and_base():
@@ -235,3 +256,82 @@ def test_estimate_from_listings_returns_median_and_drops_price_fixer():
 def test_estimate_from_listings_returns_none_without_valid_prices():
     assert estimate_from_listings([], 20, 300) is None
     assert estimate_from_listings([{"listing": {"price": {"amount": 0, "currency": "chaos"}}}], 20, 300) is None
+
+
+def test_build_query_plans_uses_global_count_groups_for_stat_kinds():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_filters=[
+            {
+                "stat_id": "explicit.stat_3299347043",
+                "stat_ids": ["explicit.stat_3299347043", "desecrated.stat_3299347043"],
+                "min": 45,
+                "max": None,
+            },
+            {
+                "stat_id": "explicit.stat_3372524247",
+                "stat_ids": ["explicit.stat_3372524247"],
+                "min": 20,
+                "max": None,
+            },
+        ],
+    )
+    stats = plans[0].query["stats"]
+    assert stats[0] == {
+        "type": "and",
+        "filters": [
+            {"id": "explicit.stat_3372524247", "disabled": False, "value": {"min": 20.0}}
+        ],
+    }
+    assert stats[1] == {
+        "type": "count",
+        "value": {"min": 1},
+        "filters": [
+            {"id": "explicit.stat_3299347043", "disabled": False, "value": {"min": 45.0}},
+            {"id": "desecrated.stat_3299347043", "disabled": False, "value": {"min": 45.0}},
+        ],
+    }
+    assert plans[0].matched == 2
+
+
+def test_build_query_plans_adds_equipment_dps_filters_from_meta():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        meta={"equipment": {"dps": {"min": 150}, "pdps": {"min": 60.5}, "edps": {"min": 80}}},
+    )
+    equipment = plans[0].query["filters"]["equipment_filters"]["filters"]
+    assert equipment == {"dps": {"min": 150.0}, "pdps": {"min": 60.5}, "edps": {"min": 80.0}}
+
+
+def test_build_query_plans_base_toggle_off_skips_base():
+    item = parse_item_text(RARE_RU)
+    on_plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": True})
+    assert on_plans[0].query["type"] == "Gold Ring"
+
+    off_plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": False})
+    assert off_plans
+    for plan in off_plans:
+        assert "type" not in plan.query
+        assert "name" not in plan.query
+        assert plan.query["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
+        assert "stats" in plan.query
+
+
+def test_build_query_plans_base_toggle_off_for_unique_uses_rarity_only():
+    text = RARE_RU.replace("Редкость: Редкий", "Редкость: Уникальный").replace(
+        "Гибельный вихрь", "Суставчатая смерть"
+    ).replace("Золотое кольцо", "Изысканные перчатки")
+    item = parse_item_text(text)
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": False})
+    assert plans
+    assert "name" not in plans[0].query
+    assert "type" not in plans[0].query
+    assert plans[0].query["filters"]["type_filters"]["filters"]["rarity"]["option"] == "unique"

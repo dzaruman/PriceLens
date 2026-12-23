@@ -107,6 +107,7 @@ def fetch_item_text(
     send=send_ctrl_c,
     sleep=time.sleep,
     clock=time.monotonic,
+    restore: bool = False,
 ) -> str | None:
     old = read() or ""
     if not write(""):
@@ -123,6 +124,8 @@ def fetch_item_text(
         if text is None:
             continue
         if text.strip():
+            if restore and old:
+                write(old)
             return text
     if not (read() or "").strip() and old:
         write(old)

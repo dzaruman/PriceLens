@@ -73,7 +73,7 @@ def test_parse_rare_bow_extracts_header_and_mods():
     assert item.item_class == "Bows"
     assert item.item_level == 80
     assert item.corrupted is False
-    assert len(item.mods) == 4
+    assert len(item.mods) == 3
     first = item.mods[0]
     assert first.text == "Adds 5 to 82 Lightning Damage"
     assert first.values == [5, 82]
@@ -82,8 +82,13 @@ def test_parse_rare_bow_extracts_header_and_mods():
     assert first.name == "Shocking"
     assert first.tier == 4
     last = item.mods[-1]
-    assert last.text == "15% increased Light Radius"
-    assert last.values == [15]
+    assert last.affix == "suffix"
+    assert last.tier == 1
+    assert [line.text for line in last.stat_lines()] == [
+        "+57 to Accuracy Rating",
+        "15% increased Light Radius",
+    ]
+    assert [line.values for line in last.stat_lines()] == [[57], [15]]
 
 
 def test_parse_unique_extracts_name_base_and_tagged_mods():
@@ -170,3 +175,96 @@ def test_parse_russian_unique_rarity_variants():
         assert item.rarity == "unique"
         assert item.name == "Суставчатая смерть"
         assert item.base_type == "Изысканные перчатки"
+
+
+def test_parse_desecrated_hybrid_prefix_groups_stat_lines():
+    text = """Класс предмета: Двуручные мечи
+Редкость: Редкий
+Вражеский секач
+Меч предков
+--------
+Уровень предмета: 77
+--------
+{ Префикс "Гладиаторский" (Уровень: 6) — Урон, Физический, Атака }
+29(25-34)% увеличение физического урона
+--------
+{ Очернённый префикс "Точный" (Уровень: 8) — Урон, Физический, Атака }
+45(40-49)% увеличение физического урона
++70(60-79) к меткости
+--------
+Осквернено
+"""
+    item = parse_item_text(text)
+    assert item is not None
+    assert len(item.mods) == 2
+    desecrated = item.mods[1]
+    assert desecrated.kind == "desecrated"
+    assert desecrated.affix == "prefix"
+    assert desecrated.tier == 8
+    assert [line.text for line in desecrated.stat_lines()] == [
+        "45% увеличение физического урона",
+        "+70 к меткости",
+    ]
+    assert [line.values for line in desecrated.stat_lines()] == [[45], [70]]
+
+
+def test_parse_rare_item_with_unusable_warning_before_name_section():
+    text = """Класс предмета: Двуручные мечи
+Редкость: Редкий
+Вы не можете использовать этот предмет, его параметры не будут учтены
+--------
+Вражеский секач
+Меч предков
+--------
+Уровень предмета: 77
+--------
+{ Префикс "Гладиаторский" (Уровень: 6) — Урон, Физический, Атака }
+29(25-34)% увеличение физического урона
+--------
+Осквернено
+"""
+    item = parse_item_text(text)
+    assert item is not None
+    assert item.rarity == "rare"
+    assert item.name == "Вражеский секач"
+    assert item.base_type == "Меч предков"
+    assert [mod.text for mod in item.mods] == ["29% увеличение физического урона"]
+    assert all("не можете использовать" not in mod.text for mod in item.mods)
+
+
+
+def test_parse_weapon_properties_and_dps():
+    item = parse_item_text(RARE_EN)
+    assert item is not None
+    assert item.is_weapon is True
+    assert item.physical_damage == (36.0, 61.0)
+    assert item.elemental_damages == [(27.0, 36.0), (9.0, 13.0), (5.0, 82.0)]
+    assert item.attacks_per_second == 1.2
+    assert item.crit_chance == 5.0
+    assert item.weapon_dps() == {"dps": 161.4, "pdps": 58.2, "edps": 103.2}
+
+
+def test_parse_weapon_properties_russian_and_no_dps_for_non_weapon():
+    text = """Класс предмета: Одноручные мечи
+Редкость: Редкий
+Тестовый меч
+Длинный меч
+--------
+Физический урон: 45-90 (augmented)
+Атак в секунду: 1.50
+--------
+Уровень предмета: 70
+--------
++10 к силе
+"""
+    item = parse_item_text(text)
+    assert item is not None
+    assert item.is_weapon is True
+    assert item.physical_damage == (45.0, 90.0)
+    assert item.attacks_per_second == 1.5
+    assert item.weapon_dps() == {"dps": 101.25, "pdps": 101.25, "edps": 0.0}
+
+    ring = parse_item_text(RARE_RU)
+    assert ring is not None
+    assert ring.is_weapon is False
+    assert ring.weapon_dps() is None

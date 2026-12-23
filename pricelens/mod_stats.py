@@ -77,6 +77,12 @@ class StatMatch:
     better: int
     placeholders: int
     ref_id: str = ""
+    all_ids: tuple[str, ...] = ()
+
+    def all_stat_ids(self) -> tuple[str, ...]:
+        if self.all_ids:
+            return self.all_ids
+        return (self.stat_id,) if self.stat_id else ()
 
 
 class ModStats:
@@ -98,8 +104,6 @@ class ModStats:
                 for kind, stat_id in ids.items()
                 if isinstance(kind, str) and isinstance(stat_id, str) and stat_id
             }
-            if not ids:
-                continue
             matchers = entry.get("matchers") if isinstance(entry.get("matchers"), dict) else {}
             for lang, texts in matchers.items():
                 index = self._by_lang.setdefault(str(lang), {})
@@ -123,6 +127,19 @@ class ModStats:
             translations = None
         return cls(data if isinstance(data, dict) else None, translations)
 
+    @staticmethod
+    def _ordered_ids(ids: dict) -> tuple[str, ...]:
+        ordered: list[str] = []
+        for kind in _KIND_ORDER:
+            stat_id = ids.get(kind)
+            if stat_id and stat_id not in ordered:
+                ordered.append(stat_id)
+        for kind in sorted(ids):
+            stat_id = ids.get(kind)
+            if stat_id and stat_id not in ordered:
+                ordered.append(stat_id)
+        return tuple(ordered)
+
     def lookup(self, text: str, language: str = "ru") -> list[StatMatch]:
         key = normalize_mod_text(text)
         if not key:
@@ -131,6 +148,7 @@ class ModStats:
         candidates = index.get(key) or []
         out: list[StatMatch] = []
         for entry, ids in candidates:
+            all_ids = self._ordered_ids(ids)
             for kind in _KIND_ORDER:
                 stat_id = ids.get(kind)
                 if stat_id:
@@ -145,12 +163,15 @@ class ModStats:
                             better=better,
                             placeholders=key.count("#"),
                             ref_id=str(entry.get("id") or ""),
+                            all_ids=all_ids,
                         )
                     )
-                    break
         return out
 
     def match(self, text: str, language: str = "ru", kind: str = "explicit") -> StatMatch | None:
+        exact = self.match_kind(text, language, kind)
+        if exact is not None:
+            return exact
         matches = self.lookup(text, language)
         if not matches:
             return None
@@ -158,6 +179,28 @@ class ModStats:
             if match.kind == kind:
                 return match
         return matches[0]
+
+    def match_kind(self, text: str, language: str = "ru", kind: str = "explicit") -> StatMatch | None:
+        key = normalize_mod_text(text)
+        if not key:
+            return None
+        for entry, ids in self._by_lang.get(_lang_code(language), {}).get(key) or []:
+            stat_id = ids.get(kind)
+            if not stat_id:
+                continue
+            try:
+                better = int(entry.get("better", 1))
+            except (TypeError, ValueError):
+                better = 1
+            return StatMatch(
+                stat_id=stat_id,
+                kind=kind,
+                better=better,
+                placeholders=key.count("#"),
+                ref_id=str(entry.get("id") or ""),
+                all_ids=self._ordered_ids(ids),
+            )
+        return None
 
     def translate(self, text: str, from_language: str = "en", to_language: str = "ru") -> str:
         raw = strip_trade_tags(str(text or "").strip())

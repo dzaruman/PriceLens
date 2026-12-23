@@ -14,6 +14,7 @@ from pricelens.app import (
     filter_lines_in_rect,
     format_updated_at,
     hover_step,
+    match_clipboard_item,
     match_lines,
     plate_links,
     resolve_project_root,
@@ -757,3 +758,48 @@ def test_scan_frame_uses_auto_scales_for_1080p():
     found, _lines = scan_frame(object(), "ru", 1.67, d, 0.88, ocr_fn=fake_ocr)
     assert found == ("gcp", TOOLTIP_GCP_LINES[0][1])
     assert calls == [1.67, 1.7]
+
+
+def test_match_clipboard_item_finds_soul_core_and_idol_by_name_only():
+    d = Dictionary(
+        {
+            "soul-core-of-azcapa": "Ядро душ Азкапы",
+            "idol-of-alira": "Идол Алиры",
+            "exalted": "Сфера возвышения",
+        },
+        names_en={
+            "soul-core-of-azcapa": "Soul Core of Azcapa",
+            "idol-of-alira": "Idol of Alira",
+        },
+    )
+    soul_core = (
+        "Класс предмета: Сфера душ\n"
+        "Редкость: Валюта\n"
+        "Ядро душ Азкапы\n"
+        "--------\n"
+        "Размер стопки: 1/20\n"
+    )
+    idol = (
+        "Item Class: Idols\n"
+        "Rarity: Currency\n"
+        "Idol of Alira\n"
+        "--------\n"
+        "Stack Size: 1/10\n"
+    )
+    assert match_clipboard_item(soul_core, d, 0.88) == "soul-core-of-azcapa"
+    assert match_clipboard_item(idol, d, 0.88) == "idol-of-alira"
+
+
+def test_match_clipboard_item_ignores_unknown_and_mod_items():
+    d = Dictionary({"exalted": "Сфера возвышения"})
+    rare = (
+        "Класс предмета: Кольца\n"
+        "Редкость: Редкий\n"
+        "Гибельный вихрь\n"
+        "Золотое кольцо\n"
+        "--------\n"
+        "+70 к максимуму здоровья\n"
+    )
+    assert match_clipboard_item(rare, d, 0.88) is None
+    assert match_clipboard_item("", d, 0.88) is None
+    assert match_clipboard_item("просто текст", d, 0.88) is None
