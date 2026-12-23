@@ -32,6 +32,26 @@ def test_parse_overview_joins_lines_with_items_and_skips_unknown():
     assert rates == {"chaos_per_div": 24.42, "exalted_per_div": 301.2}
 
 
+SOUL_SAMPLE = {
+    "core": {"rates": {"chaos": 25.0, "exalted": 300.0}},
+    "lines": [{"id": "soul-core-of-azcapa", "primaryValue": 0.5}],
+    "items": [
+        {
+            "id": "soul-core-of-azcapa",
+            "name": "Soul Core of Azcapa",
+            "image": "",
+            "category": "Vaal",
+            "detailsId": "soul-core-of-azcapa",
+        }
+    ],
+}
+
+
+def test_parse_overview_stores_requested_category_for_soul_cores():
+    items, _rates = nc.parse_overview(SOUL_SAMPLE, "SoulCores")
+    assert items["soul-core-of-azcapa"]["category"] == "SoulCores"
+
+
 class FakeResponse:
     def __init__(self, status_code, payload=None, headers=None):
         self.status_code = status_code
@@ -74,7 +94,7 @@ def test_fetch_snapshot_aggregates_categories_and_saves_cache(tmp_path):
 
 
 def test_fetch_snapshot_reuses_category_items_on_304(tmp_path):
-    nc.save_snapshot(tmp_path, {"league": "L", "fetched_at": 1.0, "rates": {"chaos_per_div": 1.0, "exalted_per_div": 2.0},
+    nc.save_snapshot(tmp_path, {"league": "L", "version": nc.SNAPSHOT_VERSION, "fetched_at": 1.0, "rates": {"chaos_per_div": 1.0, "exalted_per_div": 2.0},
                                 "items": {"alch": {"id": "alch", "name_en": "Orb of Alchemy", "category": "Currency",
                                                     "image": "https://x/alch.webp", "details_id": "orb-of-alchemy", "price_div": 0.0035}}})
     (tmp_path / "etags.json").write_text(json.dumps({"Currency": '"e1"'}), encoding="utf-8")
@@ -85,6 +105,45 @@ def test_fetch_snapshot_reuses_category_items_on_304(tmp_path):
     assert snap["fetched_at"] > 1.0
     etags = json.loads((tmp_path / "etags.json").read_text(encoding="utf-8"))
     assert etags == {"L": {"Currency": '"e1"'}}
+    assert snap["version"] == nc.SNAPSHOT_VERSION
+
+
+def test_fetch_snapshot_304_keeps_soul_cores_and_drops_other_categories(tmp_path):
+    nc.save_snapshot(tmp_path, {
+        "league": "L",
+        "version": nc.SNAPSHOT_VERSION,
+        "fetched_at": 1.0,
+        "rates": {},
+        "items": {
+            "soul-core-of-azcapa": {"id": "soul-core-of-azcapa", "category": "SoulCores", "price_div": 0.5},
+            "idol-of-alira": {"id": "idol-of-alira", "category": "Idols", "price_div": 1.0},
+        },
+    })
+    (tmp_path / "etags.json").write_text(
+        json.dumps({"L": {"SoulCores": '"e1"'}}), encoding="utf-8"
+    )
+    session = FakeSession([FakeResponse(304)])
+    snap = nc.fetch_snapshot("L", tmp_path, session=session, categories=["SoulCores"])
+    assert set(snap["items"]) == {"soul-core-of-azcapa"}
+    assert snap["items"]["soul-core-of-azcapa"]["category"] == "SoulCores"
+    assert session.calls[0]["headers"].get("If-None-Match") == '"e1"'
+
+
+def test_fetch_snapshot_migrates_old_snapshot_without_reusing_etags(tmp_path):
+    nc.save_snapshot(tmp_path, {
+        "league": "L",
+        "fetched_at": 1.0,
+        "rates": {},
+        "items": {"old": {"id": "old", "category": "Currency"}},
+    })
+    (tmp_path / "etags.json").write_text(
+        json.dumps({"L": {"SoulCores": '"stale"'}}), encoding="utf-8"
+    )
+    session = FakeSession([FakeResponse(200, SOUL_SAMPLE, headers={"ETag": '"e2"'})])
+    snap = nc.fetch_snapshot("L", tmp_path, session=session, categories=["SoulCores"])
+    assert "If-None-Match" not in session.calls[0]["headers"]
+    assert snap["items"]["soul-core-of-azcapa"]["category"] == "SoulCores"
+    assert snap["version"] == nc.SNAPSHOT_VERSION
 
 
 def test_fetch_snapshot_returns_old_when_network_fails(tmp_path):

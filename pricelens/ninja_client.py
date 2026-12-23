@@ -31,6 +31,9 @@ CATEGORIES = [
 
 _SNAPSHOT_FILE = "prices.json"
 _ETAGS_FILE = "etags.json"
+# Версия схемы снимка: 2 — категория предмета берётся из запрошенного типа
+# (SoulCores, Idols и т. п.), а не из метаданных poe.ninja.
+SNAPSHOT_VERSION = 2
 
 
 def _read_json(path: Path) -> dict | None:
@@ -95,7 +98,7 @@ def parse_overview(data: dict, category: str) -> tuple[dict[str, dict], dict[str
         items[item_id] = {
             "id": item_id,
             "name_en": info.get("name") or "",
-            "category": info.get("category") or category,
+            "category": category,
             "image": info.get("image") or "",
             "details_id": info.get("detailsId") or "",
             "price_div": price,
@@ -210,7 +213,14 @@ def fetch_snapshot(
     stored = load_snapshot(cache_dir)
     old_league = str(stored.get("league") or "") if isinstance(stored, dict) else ""
     old = stored if isinstance(stored, dict) and old_league == league else None
-    old_items = old.get("items") if isinstance(old, dict) and isinstance(old.get("items"), dict) else {}
+    schema_ok = bool(
+        isinstance(old, dict) and old.get("version") == SNAPSHOT_VERSION
+    )
+    old_items = (
+        old.get("items")
+        if schema_ok and isinstance(old.get("items"), dict)
+        else {}
+    )
     old_rates = old.get("rates") if isinstance(old, dict) and isinstance(old.get("rates"), dict) else {}
 
     def _old_rate(key: str) -> float:
@@ -221,7 +231,7 @@ def fetch_snapshot(
         return value if value > 0 else 0.0
 
     rates = {"chaos_per_div": _old_rate("chaos_per_div"), "exalted_per_div": _old_rate("exalted_per_div")}
-    etags = _load_etags(cache_dir, league, old_league)
+    etags = _load_etags(cache_dir, league, old_league) if schema_ok else {}
     new_etags = dict(etags)
     items: dict[str, dict] = {}
     any_fetched = False
@@ -257,6 +267,7 @@ def fetch_snapshot(
 
     snapshot = {
         "league": league,
+        "version": SNAPSHOT_VERSION,
         "fetched_at": time.time(),
         "rates": rates,
         "items": items,
