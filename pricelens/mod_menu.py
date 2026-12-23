@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import queue
 import sys
 import textwrap
@@ -104,6 +105,28 @@ def parse_number(text) -> float | None:
         return None
 
 
+def discounted_number(value) -> float | None:
+    """Снимает 10% со значения мода с округлением результата в большую сторону."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    reduced = number * 9 / 10
+    if number.is_integer():
+        return math.ceil(reduced)
+    return math.ceil(round(reduced, 9) * 100) / 100
+
+
+def initial_dps_text(value) -> str:
+    """Начальное значение поля ДПС: на 10% меньше с округлением вверх до десятых."""
+    adjusted = discounted_number(value)
+    if adjusted is None:
+        return ""
+    return f"{math.ceil(round(adjusted * 10, 9)) / 10:.1f}"
+
+
 @dataclass
 class ModStat:
     text: str
@@ -194,10 +217,12 @@ def _build_stat_option(text: str, raw: str, values, kind: str, match, fractured_
     min_text = ""
     max_text = ""
     if match and value is not None and placeholders == 1 and better != 0:
-        if better < 0:
-            max_text = format_number(value)
-        else:
-            min_text = format_number(value)
+        adjusted = discounted_number(value)
+        if adjusted is not None:
+            if better < 0:
+                max_text = format_number(adjusted)
+            else:
+                min_text = format_number(adjusted)
     all_ids: list[str] = []
     if match:
         source_ids = match.all_stat_ids() if hasattr(match, "all_stat_ids") else ()
@@ -226,18 +251,19 @@ def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: s
         return []
     lang = _lang_code(language)
     stats = mod_stats or ModStats()
+    weapon = bool(item.is_weapon)
     options: list[ModOption] = []
     for mod in item.mods:
         mod_kind = mod.kind if mod.kind in _MATCH_KINDS else "explicit"
         stat_options: list[ModStat] = []
         for line in mod.stat_lines():
             kind = line.kind if line.kind in _MATCH_KINDS else mod_kind
-            match = stats.match(line.text, lang, kind)
+            match = stats.match(line.text, lang, kind, weapon=weapon)
             if match is None and line.raw:
-                match = stats.match(line.raw, lang, kind)
-            fractured_match = stats.match_kind(line.text, lang, "fractured")
+                match = stats.match(line.raw, lang, kind, weapon=weapon)
+            fractured_match = stats.match_kind(line.text, lang, "fractured", weapon=weapon)
             if fractured_match is None and line.raw:
-                fractured_match = stats.match_kind(line.raw, lang, "fractured")
+                fractured_match = stats.match_kind(line.raw, lang, "fractured", weapon=weapon)
             stat_options.append(_build_stat_option(line.text, line.raw, line.values, kind, match, fractured_match))
         matched = any(stat.matched for stat in stat_options)
         options.append(
@@ -1208,6 +1234,7 @@ class ModMenuWindow:
         cursor=None,
         version: str = "",
         item_meta=None,
+        auto_search: bool = False,
     ) -> None:
         import tkinter as tk
 
@@ -1224,6 +1251,7 @@ class ModMenuWindow:
         self._info_text_fn = info_text_fn
         self._version = version
         self._cursor = cursor
+        self._auto_search_on_open = bool(auto_search)
 
         self._queue: queue.Queue = queue.Queue()
         self._result = None
@@ -1265,13 +1293,13 @@ class ModMenuWindow:
         self._content_h = self._layout_height()
         screen_h = self._screen_height()
         max_h_logical = max(160.0, screen_h * MAX_ROWS_AREA_FRAC)
-        available_h = screen_h - 70.0 - self._rows_top - FOOTER_H
+        available_h = screen_h - 70.0 - self._rows_top
         if available_h > 120.0:
             max_h_logical = min(max_h_logical, available_h)
         rows_area_h = min(self._content_h, max_h_logical)
         self._rows_area_h = max(0.0, rows_area_h)
         self._scroll_max = max(0.0, self._content_h - self._rows_area_h)
-        self._h_logical = self._rows_top + self._rows_area_h + FOOTER_H
+        self._h_logical = self._rows_top + self._rows_area_h
         self._ch = max(1, int(round(self._h_logical * self._scale)))
 
         self.window = tk.Toplevel(parent)
@@ -1332,10 +1360,7 @@ class ModMenuWindow:
         for key, _x in DPS_FIELDS:
             if key not in self._weapon:
                 continue
-            try:
-                initial = f"{float(self._weapon[key]):.1f}"
-            except (TypeError, ValueError):
-                initial = ""
+            initial = initial_dps_text(self._weapon[key])
             var = tk.StringVar(master=self.window, value=initial)
             var.trace_add("write", lambda *_a: self._schedule_auto_search())
             self._dps_vars[key] = var
@@ -1346,6 +1371,9 @@ class ModMenuWindow:
         self.window.lift()
         self.window.focus_force()
         self._schedule_poll()
+        if self._auto_search_on_open and self._on_search is not None:
+            self._auto_search_on_open = False
+            self._schedule_auto_search(0)
 
     def _detect_scale(self, parent) -> float:
         try:
@@ -1493,7 +1521,6 @@ class ModMenuWindow:
         self._draw_header()
         self._draw_meta()
         self._draw_rows()
-        self._draw_footer()
 
     def _draw_bg(self) -> None:
         W = self._cw / self._scale
@@ -1875,23 +1902,6 @@ class ModMenuWindow:
         if url:
             self._open_search(url)
 
-    def _draw_footer(self) -> None:
-        W = self._cw / self._scale
-        rows_bottom = self._rows_top + self._rows_area_h
-        self._line(14, rows_bottom + 4, W - 14, rows_bottom + 4, C_SEP, 1.0)
-        hint = (
-            "Поиск похожих предметов по отмеченным свойствам"
-            if self._language == "ru"
-            else "Search similar items by selected mods"
-        )
-        self._text(16, rows_bottom + FOOTER_H / 2.0, _fit(hint, 30), FONT_FAMILY, 11, MUTED_FG, anchor="w")
-        bx1 = W - 14
-        bx0 = bx1 - 154
-        by0 = rows_bottom + (FOOTER_H - 32) / 2.0
-        by1 = by0 + 32
-        search_label = "Найти" if self._language == "ru" else "Search"
-        self._button(bx0, by0, bx1, by1, search_label, self._start_search, primary=True)
-
     def _result_lines(self) -> tuple[str, str]:
         result = self._result
         if self._search_in_flight:
@@ -1911,6 +1921,16 @@ class ModMenuWindow:
             return "Не удалось скопировать предмет" if lang == "ru" else "Could not copy the item"
         if err == "not_item":
             return "В буфере не текст предмета" if lang == "ru" else "Not an item in clipboard"
+        if err.startswith("rate_limited"):
+            from pricelens.trade_client import format_rate_limit_wait, rate_limit_seconds
+
+            seconds = rate_limit_seconds(err)
+            if seconds > 0:
+                wait = format_rate_limit_wait(seconds, lang)
+                if lang == "ru":
+                    return f"Лимит запросов trade2 — попробуйте через {wait}"
+                return f"Trade2 rate limit — try again in {wait}"
+            return "Лимит запросов trade2 — попробуйте позже" if lang == "ru" else "Trade2 rate limit — try again later"
         if err in ("unresolved_item", "not_found") or int(getattr(result, "total", 0) or 0) == 0:
             return "Цена не найдена" if lang == "ru" else "Price not found"
         return "Не удалось проверить цену" if lang == "ru" else "Price check failed"

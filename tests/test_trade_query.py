@@ -207,6 +207,55 @@ def test_base_types_from_file_merges_trade2_bases_fallback(tmp_path):
     assert base_types.base("Меч предков", "ru") == "Ancestral Sword"
 
 
+def test_base_types_match_hyphenated_and_parenthesized_names(tmp_path):
+    import json
+
+    (tmp_path / "base_types.json").write_text(
+        json.dumps({"bases": {"ru": {}}, "uniques": {"ru": {}}, "unique_bases": {}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "trade2_bases.json").write_text(
+        json.dumps(
+            {
+                "ru": {
+                    "меч бастард": "Bastard Sword",
+                    "плитка бездны": "Abyss Tablet",
+                    "чародейский расплав уровень 8": "Thaumaturgic Flux (Level 8)",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    base_types = BaseTypes.from_file(tmp_path / "base_types.json")
+    assert base_types.base("Меч-бастард", "ru") == "Bastard Sword"
+    assert base_types.base("Плитка Бездны", "ru") == "Abyss Tablet"
+    assert base_types.base("Чародейский расплав (Уровень 8)", "ru") == "Thaumaturgic Flux (Level 8)"
+
+
+def test_base_types_from_file_merges_trade2_uniques_and_unique_bases(tmp_path):
+    import json
+
+    (tmp_path / "base_types.json").write_text(
+        json.dumps({"bases": {"ru": {}}, "uniques": {"ru": {}}, "unique_bases": {}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "trade2_bases.json").write_text(
+        json.dumps(
+            {
+                "ru": {},
+                "uniques_ru": {"ясное небо": "Clear Skies"},
+                "unique_bases": {"Clear Skies": "Delirium Tablet"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    base_types = BaseTypes.from_file(tmp_path / "base_types.json")
+    assert base_types.unique("Ясное небо", "ru") == "Clear Skies"
+    assert base_types.unique_base("Clear Skies") == "Delirium Tablet"
+
+
 def test_ancestral_sword_base_resolves_from_trade2_cache():
     import json
     from pathlib import Path

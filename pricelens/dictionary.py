@@ -80,6 +80,7 @@ class Dictionary:
         ru_names_path: Path,
         aliases_path: Path | None = None,
         zh_names_path: Path | None = None,
+        trade2_bases_path: Path | None = None,
     ) -> "Dictionary":
         names: dict[str, str] = {}
         names_en: dict[str, str] = {}
@@ -119,6 +120,24 @@ class Dictionary:
                 for alias, item_id in raw_aliases.items():
                     if isinstance(alias, str) and isinstance(item_id, str) and alias.strip():
                         aliases[alias] = item_id
+
+        if trade2_bases_path is not None:
+            try:
+                raw_trade2 = json.loads(Path(trade2_bases_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                raw_trade2 = {}
+            ru_bases = raw_trade2.get("ru") if isinstance(raw_trade2, dict) else None
+            display_ru = raw_trade2.get("display_ru") if isinstance(raw_trade2, dict) else None
+            if isinstance(ru_bases, dict):
+                display = display_ru if isinstance(display_ru, dict) else {}
+                for key_ru, en_name in ru_bases.items():
+                    if not isinstance(key_ru, str) or not isinstance(en_name, str):
+                        continue
+                    item_id = "base-" + re.sub(r"[^a-z0-9]+", "-", en_name.lower()).strip("-")
+                    ru_name = display.get(key_ru) if isinstance(display.get(key_ru), str) else key_ru
+                    if item_id and ru_name:
+                        names.setdefault(item_id, ru_name)
+                        names_en.setdefault(item_id, en_name)
 
         return cls(names, aliases, names_en, names_zh)
 

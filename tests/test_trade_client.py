@@ -87,6 +87,26 @@ def test_search_retries_on_429_using_retry_after():
     assert 1 in sleeps
 
 
+def test_search_fails_fast_on_rate_limit_without_long_sleep():
+    session = FakeSession([FakeResponse(429, {"error": {"message": "Rate limit exceeded"}})])
+    sleeps = []
+    client = tc.TradeClient(session=session, league="Standard", sleep=sleeps.append)
+    assert client.search({"status": {"option": "online"}}) is None
+    assert client.last_error == "rate_limited"
+    assert sleeps == []
+
+
+def test_search_reports_rate_limit_wait_seconds_from_body():
+    payload = {"error": {"code": 3, "message": "Rate limit exceeded; Please wait 1022 seconds before trying again."}}
+    session = FakeSession([FakeResponse(429, payload)])
+    client = tc.TradeClient(session=session, league="Standard", sleep=lambda _s: None)
+    assert client.search({"status": {"option": "online"}}) is None
+    assert client.last_error == "rate_limited:1022"
+    assert tc.rate_limit_seconds(client.last_error) == 1022
+    assert tc.format_rate_limit_wait(1022, "ru") == "17 мин 2 с"
+    assert tc.format_rate_limit_wait(1022, "en") == "17m 2s"
+
+
 def test_search_returns_none_on_http_error():
     session = FakeSession([FakeResponse(400, {"error": "bad"})])
     client = tc.TradeClient(session=session, league="Standard")

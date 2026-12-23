@@ -10,6 +10,7 @@ _RANGE_RE = re.compile(
 )
 _NUMBER_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
 _SPACE_RE = re.compile(r"\s+")
+_NAME_PUNCT_RE = re.compile(r"[^0-9a-zа-яё]+", re.IGNORECASE)
 _TAG_WITH_PIPE_RE = re.compile(r"\[[^\[\]]*\|([^\[\]]+)\]")
 _TAG_ONLY_RE = re.compile(r"\[([^\[\]]+)\]")
 
@@ -62,6 +63,7 @@ def normalize_mod_text(text: str) -> str:
 
 def _normalize_name(text: str) -> str:
     value = str(text or "").lower().replace("ё", "е").replace("\xa0", " ")
+    value = _NAME_PUNCT_RE.sub(" ", value)
     return _SPACE_RE.sub(" ", value).strip()
 
 
@@ -89,6 +91,25 @@ class ModStats:
     def __init__(self, data: dict | None = None, translations: dict | None = None) -> None:
         self._by_lang: dict[str, dict[str, list[tuple[dict, dict]]]] = {}
         self._translations: dict[str, str] = {}
+        self._text_ids: dict[str, dict[str, dict[str, str]]] = {}
+        self._weapon_text_ids: dict[str, dict[str, dict[str, str]]] = {}
+        for attr, field in (("_text_ids", "text_ids"), ("_weapon_text_ids", "weapon_text_ids")):
+            raw_text_ids = data.get(field) if isinstance(data, dict) else None
+            if not isinstance(raw_text_ids, dict):
+                continue
+            target = getattr(self, attr)
+            for lang, mapping in raw_text_ids.items():
+                if not isinstance(mapping, dict):
+                    continue
+                lang_map: dict[str, dict[str, str]] = {}
+                for text_key, kinds in mapping.items():
+                    if isinstance(text_key, str) and isinstance(kinds, dict):
+                        lang_map[text_key] = {
+                            str(kind): str(stat_id)
+                            for kind, stat_id in kinds.items()
+                            if isinstance(kind, str) and isinstance(stat_id, str) and stat_id
+                        }
+                target[str(lang)] = lang_map
         if isinstance(translations, dict):
             templates = translations.get("templates") if isinstance(translations.get("templates"), dict) else translations
             for key, value in templates.items():
@@ -168,8 +189,15 @@ class ModStats:
                     )
         return out
 
-    def match(self, text: str, language: str = "ru", kind: str = "explicit") -> StatMatch | None:
-        exact = self.match_kind(text, language, kind)
+    def match(
+        self,
+        text: str,
+        language: str = "ru",
+        kind: str = "explicit",
+        *,
+        weapon: bool | None = None,
+    ) -> StatMatch | None:
+        exact = self.match_kind(text, language, kind, weapon=weapon)
         if exact is not None:
             return exact
         matches = self.lookup(text, language)
@@ -180,10 +208,32 @@ class ModStats:
                 return match
         return matches[0]
 
-    def match_kind(self, text: str, language: str = "ru", kind: str = "explicit") -> StatMatch | None:
+    def match_kind(
+        self,
+        text: str,
+        language: str = "ru",
+        kind: str = "explicit",
+        *,
+        weapon: bool | None = None,
+    ) -> StatMatch | None:
         key = normalize_mod_text(text)
         if not key:
             return None
+        lang = _lang_code(language)
+        override = None
+        if weapon:
+            override = self._weapon_text_ids.get(lang, {}).get(key, {}).get(kind)
+        if not override:
+            override = self._text_ids.get(lang, {}).get(key, {}).get(kind)
+        if override:
+            return StatMatch(
+                stat_id=override,
+                kind=kind,
+                better=1,
+                placeholders=key.count("#"),
+                ref_id=key,
+                all_ids=(override,),
+            )
         for entry, ids in self._by_lang.get(_lang_code(language), {}).get(key) or []:
             stat_id = ids.get(kind)
             if not stat_id:
@@ -301,10 +351,40 @@ class BaseTypes:
         ru_trade2 = trade2_data.get("ru") if isinstance(trade2_data, dict) else None
         if isinstance(ru_trade2, dict):
             ru_bases = instance._bases.setdefault("ru", {})
+            en_bases = instance._bases.setdefault("en", {})
             for name_ru, name_en in ru_trade2.items():
                 if isinstance(name_ru, str) and isinstance(name_en, str) and name_ru and name_en:
                     ru_bases.setdefault(_normalize_name(name_ru), name_en)
+                    en_bases.setdefault(_normalize_name(name_en), name_en)
+        ru_unique_trade2 = (
+            trade2_data.get("uniques_ru") if isinstance(trade2_data, dict) else None
+        )
+        if isinstance(ru_unique_trade2, dict):
+            ru_uniques = instance._uniques.setdefault("ru", {})
+            for name_ru, name_en in ru_unique_trade2.items():
+                if isinstance(name_ru, str) and isinstance(name_en, str) and name_ru and name_en:
+                    ru_uniques.setdefault(_normalize_name(name_ru), name_en)
+        unique_bases_trade2 = (
+            trade2_data.get("unique_bases") if isinstance(trade2_data, dict) else None
+        )
+        if isinstance(unique_bases_trade2, dict):
+            for name_en, base_en in unique_bases_trade2.items():
+                if isinstance(name_en, str) and isinstance(base_en, str) and name_en and base_en:
+                    instance._unique_bases.setdefault(_normalize_name(name_en), base_en)
         return instance
+
+    def _contained_base(self, text: str, lang: str) -> str | None:
+        query = " " + _normalize_name(text) + " "
+        mapping = self._bases.get(lang, {})
+        best_key = ""
+        best_value = None
+        for key, value in mapping.items():
+            if len(key) < 3:
+                continue
+            if f" {key} " in query and len(key) > len(best_key):
+                best_key = key
+                best_value = value
+        return best_value
 
     def base(self, name: str | None, language: str = "ru") -> str | None:
         text = str(name or "").strip()
@@ -312,8 +392,17 @@ class BaseTypes:
             return None
         lang = _lang_code(language)
         if lang == "en":
+            exact = self._bases.get("en", {}).get(_normalize_name(text))
+            if exact:
+                return exact
+            contained = self._contained_base(text, "en")
+            if contained:
+                return contained
             return text
-        return self._bases.get(lang, {}).get(_normalize_name(text))
+        found = self._bases.get(lang, {}).get(_normalize_name(text))
+        if found:
+            return found
+        return self._contained_base(text, lang)
 
     def unique(self, name: str | None, language: str = "ru") -> str | None:
         text = str(name or "").strip()

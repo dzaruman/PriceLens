@@ -268,3 +268,30 @@ def test_parse_weapon_properties_russian_and_no_dps_for_non_weapon():
     assert ring is not None
     assert ring.is_weapon is False
     assert ring.weapon_dps() is None
+
+
+def test_parse_tablet_usage_line_is_ignored_as_meta():
+    ru = parse_item_text(
+        "Редкость: Обычный\n"
+        "Плитка Храма\n"
+        "--------\n"
+        "Уровень предмета: 80\n"
+        "--------\n"
+        "Можно использовать в личной Машине картоходца для добавления свойств...\n"
+        "--------\n"
+        "+10 к силе\n"
+    )
+    assert ru is not None
+    assert [mod.text for mod in ru.mods] == ["+10 к силе"]
+    assert ru.base_type == "Плитка Храма"
+
+    en = parse_item_text(
+        "Rarity: Magic\n"
+        "Collector's Temple Tablet\n"
+        "--------\n"
+        "Can be used in your personal Map Device to add modifiers...\n"
+        "--------\n"
+        "+10 to Strength\n"
+    )
+    assert en is not None
+    assert [mod.text for mod in en.mods] == ["+10 to Strength"]

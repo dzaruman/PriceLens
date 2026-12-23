@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from urllib.parse import quote
@@ -11,6 +12,69 @@ from pricelens.ninja_client import USER_AGENT
 SEARCH_URL = "https://www.pathofexile.com/api/trade2/search/poe2/{league}"
 FETCH_URL = "https://www.pathofexile.com/api/trade2/fetch/{ids}"
 SITE_URL = "https://www.pathofexile.com/trade2/search/poe2/{league}/{search_id}"
+_RATE_WAIT_RE = re.compile(r"(?:wait|подождите)\D{0,20}(\d+)\s*(?:seconds?|сек)", re.IGNORECASE)
+
+
+def rate_limit_seconds(error: str) -> int:
+    value = str(error or "")
+    if value.startswith("rate_limited:"):
+        try:
+            return max(0, int(value.split(":", 1)[1]))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def format_rate_limit_wait(seconds: int, language: str = "ru") -> str:
+    seconds = max(0, int(seconds or 0))
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if str(language or "").lower().startswith("en"):
+        parts = []
+        if hours:
+            parts.append(f"{hours}h")
+        if minutes:
+            parts.append(f"{minutes}m")
+        if secs or not parts:
+            parts.append(f"{secs}s")
+        return " ".join(parts)
+    parts = []
+    if hours:
+        parts.append(f"{hours} ч")
+    if minutes:
+        parts.append(f"{minutes} мин")
+    if secs or not parts:
+        parts.append(f"{secs} с")
+    return " ".join(parts)
+
+
+def _response_rate_seconds(response, headers: dict) -> int:
+    retry = headers.get("Retry-After")
+    if retry:
+        try:
+            value = float(retry)
+            if value > 0:
+                return int(round(value))
+        except (TypeError, ValueError):
+            pass
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    message = ""
+    if isinstance(payload, dict):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message = str(error.get("message") or "")
+        elif isinstance(error, str):
+            message = error
+    match = _RATE_WAIT_RE.search(message)
+    if match:
+        try:
+            return int(match.group(1))
+        except (TypeError, ValueError):
+            pass
+    return 0
 
 
 def search_url(league: str, search_id: str) -> str:
@@ -138,6 +202,19 @@ class TradeClient:
                 self.last_error = "network"
                 return None
             status = int(getattr(response, "status_code", 0) or 0)
+            if status == 429:
+                headers = getattr(response, "headers", None) or {}
+                retry = str(headers.get("Retry-After") or "5")
+                try:
+                    delay = float(retry)
+                except (TypeError, ValueError):
+                    delay = 5.0
+                if attempt < 2 and delay <= 2.0:
+                    self._sleep(max(delay, 0.5))
+                    continue
+                seconds = _response_rate_seconds(response, headers)
+                self.last_error = f"rate_limited:{seconds}" if seconds > 0 else "rate_limited"
+                return None
             self.limiter.update(getattr(response, "headers", None) or {})
             if status == 200:
                 try:
@@ -145,14 +222,6 @@ class TradeClient:
                 except ValueError:
                     self.last_error = "invalid_json"
                     return None
-            if status == 429 and attempt < 2:
-                retry = str((getattr(response, "headers", None) or {}).get("Retry-After") or "5")
-                try:
-                    delay = float(retry)
-                except ValueError:
-                    delay = 5.0
-                self._sleep(min(max(delay, 0.5), 30.0))
-                continue
             self.last_error = f"http_{status}" if status else "no_response"
             return None
         self.last_error = "rate_limited"

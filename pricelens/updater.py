@@ -233,6 +233,22 @@ try {{
     }}
     Write-UpdateLog ("Начало обновления до v" + $version)
     Get-ChildItem -LiteralPath $stagingDir -Force | ForEach-Object {{
+        if ($_.Name -eq 'cache') {{
+            $cacheTarget = Join-Path $installDir 'cache'
+            if (-not (Test-Path -LiteralPath $cacheTarget)) {{
+                New-Item -ItemType Directory -Force -Path $cacheTarget | Out-Null
+            }}
+            $cacheKeep = @('prices.json', 'etags.json')
+            Get-ChildItem -LiteralPath $_.FullName -Force | ForEach-Object {{
+                if ($cacheKeep -contains $_.Name) {{ return }}
+                $cacheFile = Join-Path $cacheTarget $_.Name
+                if (Test-Path -LiteralPath $cacheFile) {{
+                    Remove-Item -LiteralPath $cacheFile -Recurse -Force
+                }}
+                Move-Item -LiteralPath $_.FullName -Destination $cacheFile -Force
+            }}
+            return
+        }}
         if ($preserved -contains $_.Name) {{ return }}
         $target = Join-Path $installDir $_.Name
         if (Test-Path -LiteralPath $target) {{

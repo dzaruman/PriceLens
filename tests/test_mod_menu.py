@@ -1,4 +1,4 @@
-from pricelens.item_text import parse_item_text
+﻿from pricelens.item_text import parse_item_text
 from pricelens.mod_menu import (
     build_mod_options,
     default_info_text,
@@ -184,7 +184,7 @@ def test_default_info_text_reports_listings_and_matched_mods():
 def test_build_mod_options_prefills_value_bounds_from_roll():
     item = parse_item_text(RARE_RU)
     options = build_mod_options(item, MOD_STATS, "ru")
-    assert options[0].min_text == "70"
+    assert options[0].min_text == "63"
     assert options[0].max_text == ""
 
 
@@ -251,20 +251,20 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
     ]
     assert hybrid.matched is True
     assert hybrid.selected is True
-    assert [stat.min_text for stat in hybrid.stats] == ["45", "70"]
+    assert [stat.min_text for stat in hybrid.stats] == ["41", "63"]
 
     filters = selected_filters(options)
     assert filters == [
         {
             "stat_id": "explicit.stat_phys",
             "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
-            "min": 45.0,
+            "min": 41.0,
             "max": None,
         },
         {
             "stat_id": "explicit.stat_acc",
             "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
-            "min": 70.0,
+            "min": 63.0,
             "max": None,
         },
     ]
@@ -280,7 +280,7 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
         {
             "stat_id": "explicit.stat_phys",
             "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
-            "min": 29.0,
+            "min": 27.0,
             "max": None,
         }
     ]
@@ -293,7 +293,7 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
         {
             "stat_id": "explicit.stat_phys",
             "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
-            "min": 45.0,
+            "min": 41.0,
             "max": None,
         },
     ]
@@ -308,13 +308,13 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
         {
             "stat_id": "explicit.stat_phys",
             "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
-            "min": 29.0,
+            "min": 27.0,
             "max": None,
         },
         {
             "stat_id": "explicit.stat_acc",
             "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
-            "min": 70.0,
+            "min": 63.0,
             "max": None,
         },
     ]
@@ -341,7 +341,7 @@ def test_selected_filters_parses_min_max_and_skips_unmatched():
         {
             "stat_id": "explicit.stat_3372524247",
             "stat_ids": ["explicit.stat_3372524247"],
-            "min": 30.0,
+            "min": 27.0,
             "max": None,
         },
     ]
@@ -611,6 +611,50 @@ def test_summarize_listings_includes_currency_for_icon():
     assert rows[0]["currency"] == "divine"
 
 
+def test_mod_menu_auto_search_triggers_initial_search_when_enabled():
+    from pricelens import mod_menu
+
+    class FakeWindow:
+        def __init__(self):
+            self.jobs = []
+
+        def after(self, delay, callback):
+            self.jobs.append((delay, callback))
+            return "job"
+
+        def after_cancel(self, job):
+            pass
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._closed = False
+    menu._auto_job = None
+    menu.window = FakeWindow()
+    started = []
+    menu._start_search = lambda: started.append("search")
+    menu._auto_search_on_open = True
+    menu._on_search = lambda filters, meta: started.append("callback")
+    # emulate the end of ModMenuWindow.__init__
+    if menu._auto_search_on_open and menu._on_search is not None:
+        menu._auto_search_on_open = False
+        menu._schedule_auto_search(0)
+    assert len(menu.window.jobs) == 1
+    delay, callback = menu.window.jobs[0]
+    assert delay == 0
+    callback()
+    assert started == ["search"]
+
+
+def test_mod_menu_footer_is_not_drawn():
+    from pricelens import mod_menu
+
+    assert not hasattr(mod_menu.ModMenuWindow, "_draw_footer")
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu.window = None
+    # _render must not require footer helper
+    menu._closed = True
+    menu._render()
+
+
 def test_search_button_opens_trade_url_only_when_result_ready():
     from pricelens import mod_menu
 
@@ -786,3 +830,60 @@ def test_meta_payload_includes_base_toggle():
     menu._toggle_base()
     assert menu._meta["base"] is False
     assert menu.meta_payload()["base"] is False
+
+
+def test_initial_dps_text_reduces_by_ten_percent_rounded_up():
+    from pricelens.mod_menu import initial_dps_text
+
+    assert initial_dps_text(161.4) == "145.3"
+    assert initial_dps_text(58.2) == "52.4"
+    assert initial_dps_text(103.2) == "92.9"
+    assert initial_dps_text(100) == "90.0"
+    assert initial_dps_text("bad") == ""
+    assert initial_dps_text(None) == ""
+
+
+def test_weapon_attack_speed_uses_local_stat_id():
+    stats = ModStats(
+        {
+            "text_ids": {
+                "ru": {"#% повышение скорости атаки": {"explicit": "explicit.stat_global"}}
+            },
+            "weapon_text_ids": {
+                "ru": {"#% повышение скорости атаки": {"explicit": "explicit.stat_local"}}
+            },
+            "stats": [],
+        }
+    )
+    assert (
+        stats.match("13% повышение скорости атаки", "ru", "explicit", weapon=True).stat_id
+        == "explicit.stat_local"
+    )
+    assert (
+        stats.match("13% повышение скорости атаки", "ru", "explicit", weapon=False).stat_id
+        == "explicit.stat_global"
+    )
+
+
+def test_build_mod_options_weapon_attack_speed_uses_local_stat():
+    from pathlib import Path
+
+    cache = Path(__file__).resolve().parent.parent / "cache" / "mod_stats.json"
+    if not cache.exists():
+        return
+    text = """Класс предмета: Одноручные мечи
+Редкость: Уникальный
+Зелёный бивень
+Алтарный меч
+--------
+Физический урон: 22-36
+Атак в секунду: 1.64
+--------
+Уровень предмета: 80
+--------
+13% повышение скорости атаки
+"""
+    item = parse_item_text(text)
+    assert item is not None and item.is_weapon is True
+    options = build_mod_options(item, ModStats.from_file(cache), "ru")
+    assert [option.stat_id for option in options] == ["explicit.stat_210067635"]

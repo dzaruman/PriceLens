@@ -214,6 +214,7 @@ def test_apply_script_replaces_app_files_and_preserves_user_data(tmp_path):
     (staging / "config.json").write_text('{"league": "Wrong"}', encoding="utf-8")
     (staging / "cache").mkdir()
     (staging / "cache" / "prices.json").write_text('{"bad": true}', encoding="utf-8")
+    (staging / "cache" / "trade2_bases.json").write_text('{"ru": {}}', encoding="utf-8")
 
     script_path = up.apply_update(
         staging,
@@ -237,6 +238,7 @@ def test_apply_script_replaces_app_files_and_preserves_user_data(tmp_path):
     assert (install / "assets" / "app.png").exists()
     assert (install / "config.json").read_text(encoding="utf-8") == '{"league": "Mine"}'
     assert (install / "cache" / "prices.json").read_text(encoding="utf-8") == "{}"
+    assert (install / "cache" / "trade2_bases.json").read_text(encoding="utf-8") == '{"ru": {}}'
     assert (install / "overlay.log").exists()
     assert not staging.exists()
     assert "установлено" in (install / "update.log").read_text(encoding="utf-8-sig")

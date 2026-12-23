@@ -31,15 +31,16 @@ def _lang(language: str | None) -> str:
 
 def match_mods(item: Item, mod_stats, language: str = "ru") -> list[ModFilter]:
     lang = _lang(language)
+    weapon = bool(getattr(item, "is_weapon", False))
     out: list[ModFilter] = []
     seen: set[str] = set()
     for mod in item.mods:
         mod_kind = mod.kind if mod.kind in ("implicit", "enchant", "fractured", "desecrated", "rune") else "explicit"
         for line in mod.stat_lines():
             kind = line.kind if line.kind in ("implicit", "enchant", "fractured", "desecrated", "rune") else mod_kind
-            match = mod_stats.match(line.text, lang, kind)
+            match = mod_stats.match(line.text, lang, kind, weapon=weapon)
             if match is None and line.raw:
-                match = mod_stats.match(line.raw, lang, kind)
+                match = mod_stats.match(line.raw, lang, kind, weapon=weapon)
             if match is None or match.stat_id in seen:
                 continue
             seen.add(match.stat_id)

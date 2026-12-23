@@ -111,7 +111,9 @@ _META_PREFIXES = (
     "radius:",
     "grants skill:",
     "reload speed:",
-    "waystone",
+    "waystone:",
+    "waystone tier:",
+    "waystone drop chance:",
     "trials:",
     "revives:",
     "pack size:",
@@ -120,7 +122,7 @@ _META_PREFIXES = (
     "drop chance:",
     "item quantity:",
     "item rarity:",
-    "gold",
+    "gold:",
     "monster level:",
     "map tier:",
     "area level:",
@@ -165,6 +167,9 @@ _META_PREFIXES = (
     "уровень талисмана:",
     "вы не можете использовать этот предмет",
     "you cannot use this item",
+    "можно использовать в личной машине картоходца",
+    "can be used in your personal map device",
+    "can be used in the map device",
 )
 
 
@@ -467,7 +472,7 @@ def parse_item_text(text: str) -> Item | None:
     content_sections = sections[1:]
     if (
         item.rarity in ("rare", "unique", "magic")
-        and len(header_rest) < 2
+        and len(header_rest) == 0
         and content_sections
     ):
         candidate = content_sections[0]

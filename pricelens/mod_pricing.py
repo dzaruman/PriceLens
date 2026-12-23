@@ -380,6 +380,8 @@ class ModPriceChecker:
             found = client.search(plan.query)
             if not found:
                 last_error = getattr(client, "last_error", "") or last_error
+                if last_error.startswith("rate_limited"):
+                    break
                 continue
             try:
                 total = int(found.get("total") or 0)

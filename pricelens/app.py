@@ -1,4 +1,5 @@
 import os
+import queue
 import sys
 import threading
 import time
@@ -15,7 +16,7 @@ from pricelens.config import (
     save_config,
 )
 from pricelens.item_text import parse_item_text
-from pricelens.mod_menu import ModMenuWindow, build_mod_options
+from pricelens.mod_menu import ListingWindow, ModMenuWindow, build_mod_options
 from pricelens.mod_pricing import ModPriceChecker, ModPriceResult
 from pricelens.mod_stats import BaseTypes, ModStats
 from pricelens.trade_query import build_query_plans
@@ -333,18 +334,44 @@ OCR_SCALE_MAX = 1.7
 CLIPBOARD_READ_TIMEOUT = 0.4
 
 
-def match_clipboard_item(text: str, dictionary, threshold: float = 0.88) -> str | None:
-    """Найти id предмета по названию из скопированного текста предмета (без модов)."""
+def match_clipboard_item(
+    text: str,
+    dictionary,
+    threshold: float = 0.88,
+    base_types=None,
+    language: str = "ru",
+) -> str | None:
+    """Найти id предмета по базе из скопированного текста предмета (без модов).
+
+    Для волшебных предметов полное имя игнорируется — используется только база.
+    """
     if dictionary is None or not isinstance(text, str) or not text.strip():
         return None
     item = parse_item_text(text)
     if item is None:
         return None
     names: list[str] = []
-    for value in (item.base_type, item.name):
-        value = (value or "").strip()
-        if value and value not in names:
-            names.append(value)
+
+    def add_name(value) -> None:
+        cleaned = str(value or "").strip()
+        if cleaned and cleaned not in names:
+            names.append(cleaned)
+
+    resolved_base = None
+    if base_types is not None:
+        for source in (item.base_type, item.name):
+            if not source:
+                continue
+            resolved = base_types.base(source, language)
+            if resolved:
+                resolved_base = resolved
+                break
+        if resolved_base:
+            add_name(resolved_base)
+    if not (item.rarity == "magic" and resolved_base):
+        add_name(item.base_type)
+        add_name(item.name)
+
     best_id = None
     best_score = -1.0
     for name in names:
@@ -787,7 +814,12 @@ def _load_dictionary(cache_dir: Path) -> Dictionary:
             file=sys.stderr,
         )
         return Dictionary({})
-    return Dictionary.from_files(ru_names, cache_dir / "aliases.json", cache_dir / "zh_names.json")
+    return Dictionary.from_files(
+        ru_names,
+        cache_dir / "aliases.json",
+        cache_dir / "zh_names.json",
+        cache_dir / "trade2_bases.json",
+    )
 
 
 def format_updated_at(fetched_at) -> str:
@@ -891,6 +923,7 @@ def run(config_path: str = "config.json") -> None:
     settings_request = threading.Event()
     settings_state = {"window": None}
     mod_menu_state = {"window": None}
+    tablet_trade_state = {"window": None, "queue": None, "cursor": None, "pos": None}
     leagues_state = {"leagues": [], "loading": False}
 
     state = {
@@ -958,6 +991,141 @@ def run(config_path: str = "config.json") -> None:
         state["plate"] = (overlay.x, overlay.y, overlay.width, overlay.height)
         return True
 
+    def tablet_window_closed() -> None:
+        tablet_trade_state["window"] = None
+        tablet_trade_state["queue"] = None
+        tablet_trade_state["cursor"] = None
+        tablet_trade_state["pos"] = None
+
+    def close_tablet_trade_window() -> None:
+        window = tablet_trade_state.get("window")
+        tablet_trade_state["window"] = None
+        tablet_trade_state["queue"] = None
+        tablet_trade_state["cursor"] = None
+        tablet_trade_state["pos"] = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+
+    def open_tablet_trade_window(text: str, item, cursor, now) -> bool:
+        close_tablet_trade_window()
+        if state["shown"]:
+            overlay.hide()
+        reset_show()
+        lang = "en" if engine.language() == "en" else "ru"
+        try:
+            window = ListingWindow(
+                overlay.root,
+                language=lang,
+                on_close=tablet_window_closed,
+                on_open_search=lambda: open_url(
+                    str(getattr(tablet_trade_state.get("window"), "_search_url", "") or "")
+                ),
+                on_search=None,
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть окно цен плитки: {exc}", file=sys.stderr)
+            return False
+        result_queue: queue.Queue = queue.Queue()
+        try:
+            window.update_content(rows=[], searching=True)
+            from pricelens.screen import monitor_rect_for_point
+
+            mon_left, mon_top, mon_w, mon_h = monitor_rect_for_point(cursor[0], cursor[1])
+            w_px = window.width_px()
+            h_px = window.height_px()
+            x = cursor[0] - w_px - 18
+            if x < mon_left:
+                x = cursor[0] + 18
+            if x + w_px > mon_left + mon_w:
+                x = max(mon_left, mon_left + mon_w - w_px)
+            y = cursor[1] - h_px // 2
+            y = max(mon_top, min(y, mon_top + mon_h - h_px))
+            window.set_geometry(int(x), int(y))
+            window.show()
+        except Exception as exc:
+            print(f"Не удалось показать окно цен плитки: {exc}", file=sys.stderr)
+            try:
+                window.close()
+            except Exception:
+                pass
+            return False
+        tablet_trade_state.update(
+            window=window, queue=result_queue, cursor=cursor, pos=(int(x), int(y))
+        )
+        meta = {
+            "level": None,
+            "rarity": item.rarity or "normal",
+            "corrupted": bool(item.corrupted),
+            "base": True,
+        }
+
+        def worker() -> None:
+            try:
+                chaos, exalted = engine.price_rates()
+                result = mod_checker.check(
+                    text,
+                    language=lang,
+                    league=cfg.get("league", ""),
+                    chaos_per_div=chaos,
+                    exalted_per_div=exalted,
+                    selected_filters=[],
+                    meta=meta,
+                )
+            except Exception as exc:
+                print(f"Ошибка поиска плитки в trade2: {exc}", file=sys.stderr)
+                result = ModPriceResult(error="failed")
+            result_queue.put(result)
+
+        threading.Thread(
+            target=worker, daemon=True, name="pricelens-tablet-trade"
+        ).start()
+
+        def poll() -> None:
+            if tablet_trade_state.get("window") is not window:
+                return
+            try:
+                result = result_queue.get_nowait()
+            except queue.Empty:
+                try:
+                    overlay.root.after(100, poll)
+                except Exception:
+                    pass
+                return
+            if tablet_trade_state.get("window") is not window:
+                return
+            rows = list(getattr(result, "listings", []) or [])
+            try:
+                _title, price_text, _links = mod_texts(result)
+            except Exception:
+                price_text = ""
+            status = "" if rows else (price_text or ("No listings found" if lang == "en" else "Ничего не найдено"))
+            total = int(getattr(result, "total", 0) or 0)
+            info = ""
+            if total > 0:
+                info = f"Listings: {total}" if lang == "en" else f"Лотов: {total}"
+            try:
+                window.update_content(
+                    rows=rows,
+                    status=status,
+                    searching=False,
+                    search_url=str(getattr(result, "search_url", "") or ""),
+                    info_line=info,
+                )
+                pos = tablet_trade_state.get("pos")
+                if pos:
+                    window.set_geometry(pos[0], pos[1])
+            except Exception:
+                pass
+
+        try:
+            overlay.root.after(100, poll)
+        except Exception:
+            pass
+        return True
+
     def scan_clipboard_name(cursor, now) -> bool:
         """Прочитать название предмета из буфера (Ctrl+C) и найти его в локальном словаре."""
         try:
@@ -967,11 +1135,31 @@ def run(config_path: str = "config.json") -> None:
         except Exception as exc:
             print(f"Ошибка чтения предмета из буфера: {exc}", file=sys.stderr)
             clipboard_text = None
+        raw_text = clipboard_text or ""
+        language = cfg.get("game_language", "ru")
         item_id = match_clipboard_item(
-            clipboard_text or "", dictionary, cfg["fuzzy_threshold"]
+            raw_text,
+            dictionary,
+            cfg["fuzzy_threshold"],
+            base_types=base_types,
+            language=language,
         )
         if not item_id:
             return False
+        item = parse_item_text(raw_text)
+        if (
+            item is not None
+            and item.rarity == "normal"
+            and item_id.startswith("base-")
+            and item_id.endswith("-tablet")
+        ):
+            return open_tablet_trade_window(raw_text, item, cursor, now)
+        if (
+            item is not None
+            and item.mods
+            and any(mod.matched for mod in build_mod_options(item, mod_stats, language))
+        ):
+            return open_mod_menu(raw_text, auto_search=True) is None
         return show_known_item(item_id, None, None, cursor, now)
 
     def scan_and_show(cursor, now) -> bool:
@@ -1204,6 +1392,23 @@ def run(config_path: str = "config.json") -> None:
                 price_text = "Not an item in clipboard" if en else "В буфере не текст предмета"
             elif err == "no_clipboard":
                 price_text = "Could not copy the item" if en else "Не удалось скопировать предмет"
+            elif err.startswith("rate_limited"):
+                from pricelens.trade_client import format_rate_limit_wait, rate_limit_seconds
+
+                seconds = rate_limit_seconds(err)
+                if seconds > 0:
+                    wait = format_rate_limit_wait(seconds, "en" if en else "ru")
+                    price_text = (
+                        f"Trade2 rate limit — try again in {wait}"
+                        if en
+                        else f"Лимит запросов trade2 — попробуйте через {wait}"
+                    )
+                else:
+                    price_text = (
+                        "Trade2 rate limit — try again later"
+                        if en
+                        else "Лимит запросов trade2 — попробуйте позже"
+                    )
             elif err == "no_mods":
                 price_text = "No mods to select" if en else "Моды для выбора не найдены"
             elif err in ("unresolved_item", "not_found") or result.total == 0:
@@ -1260,10 +1465,6 @@ def run(config_path: str = "config.json") -> None:
                 pass
 
     def start_mod_menu_check(window, item_text: str, language: str, league: str, filters, meta=None) -> None:
-        if mod_busy.is_set():
-            window.post_result(ModPriceResult(error="busy"))
-            return
-        mod_busy.set()
         selected_ids: set[str] = set()
         stat_values: dict[str, dict] = {}
         for entry in filters or []:
@@ -1291,13 +1492,12 @@ def run(config_path: str = "config.json") -> None:
             except Exception as exc:
                 print(f"Ошибка прайс-чека модов: {exc}", file=sys.stderr)
                 result = ModPriceResult(error="failed")
-            finally:
-                mod_busy.clear()
             window.post_result(result)
 
         threading.Thread(target=worker, daemon=True, name="pricelens-mod-menu-check").start()
 
-    def open_mod_menu(text: str) -> ModPriceResult | None:
+    def open_mod_menu(text: str, auto_search: bool = False) -> ModPriceResult | None:
+        close_tablet_trade_window()
         close_mod_menu()
         item = parse_item_text(text)
         if item is None:
@@ -1372,6 +1572,7 @@ def run(config_path: str = "config.json") -> None:
                 cursor=cursor_pos(),
                 version=display_version(),
                 item_meta=item_meta,
+                auto_search=auto_search,
             )
         except Exception as exc:
             print(f"Не удалось открыть меню модов: {exc}", file=sys.stderr)
@@ -1416,6 +1617,7 @@ def run(config_path: str = "config.json") -> None:
                 settings_request.clear()
                 open_settings_window()
             if settings_state.get("window") is not None:
+                close_tablet_trade_window()
                 close_mod_menu()
                 if state["shown"]:
                     overlay.hide()
@@ -1427,6 +1629,7 @@ def run(config_path: str = "config.json") -> None:
                 mod_event.clear()
                 return
             if mod_menu_state.get("window") is not None:
+                close_tablet_trade_window()
                 if state["shown"]:
                     overlay.hide()
                 reset_show()
@@ -1448,6 +1651,7 @@ def run(config_path: str = "config.json") -> None:
                 mod_event.clear()
                 state["mode"] = mode
             if not is_game_foreground(game_title):
+                close_tablet_trade_window()
                 if state["shown"]:
                     overlay.hide()
                 reset_show()
@@ -1458,6 +1662,12 @@ def run(config_path: str = "config.json") -> None:
                 mod_event.clear()
                 return
             cursor = cursor_pos()
+            if tablet_trade_state.get("window") is not None:
+                start_cursor = tablet_trade_state.get("cursor")
+                if start_cursor is not None and should_hide_on_move(
+                    True, cursor, start_cursor, hide_distance
+                ):
+                    close_tablet_trade_window()
             if mode == "hotkey":
                 fast = True
                 hotkey_active = True
@@ -1504,6 +1714,7 @@ def run(config_path: str = "config.json") -> None:
                 scan_event.clear()
                 if mod_triggered:
                     return
+                close_tablet_trade_window()
                 if not scan_and_show(cursor, now):
                     if state["shown"]:
                         overlay.hide()
@@ -1609,6 +1820,7 @@ def run(config_path: str = "config.json") -> None:
                 window.close()
             except Exception:
                 pass
+        close_tablet_trade_window()
         close_mod_menu()
         listener.stop()
         mod_listener.stop()

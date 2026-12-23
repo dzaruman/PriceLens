@@ -121,6 +121,11 @@ def build_trade2_bases(session: requests.Session | None = None, timeout: int = T
     existing = _load_existing_bases()
     mapping_ru: dict[str, str] = {}
     mapping_en: dict[str, str] = {}
+    uniques_ru: dict[str, str] = {}
+    uniques_en: dict[str, str] = {}
+    unique_bases: dict[str, str] = {}
+    display_ru: dict[str, str] = {}
+    display_en: dict[str, str] = {}
     mismatched = 0
 
     def add(ru_text: str, en_text: str) -> None:
@@ -130,6 +135,23 @@ def build_trade2_bases(session: requests.Session | None = None, timeout: int = T
             return
         mapping_ru.setdefault(_norm(ru_text), en_text)
         mapping_en.setdefault(_norm(en_text), ru_text)
+        display_ru.setdefault(_norm(ru_text), ru_text)
+        display_en.setdefault(_norm(en_text), en_text)
+
+    def add_unique(ru_entry: dict, en_entry: dict) -> None:
+        ru_name = str(ru_entry.get("name") or "").strip()
+        en_name = str(en_entry.get("name") or "").strip()
+        if not ru_name or not en_name:
+            return
+        key_ru = _norm(ru_name)
+        if key_ru:
+            uniques_ru.setdefault(key_ru, en_name)
+        key_en = _norm(en_name)
+        if key_en:
+            uniques_en.setdefault(key_en, ru_name)
+        en_base = str(en_entry.get("type") or "").strip()
+        if en_name and en_base:
+            unique_bases.setdefault(en_name, en_base)
 
     for cat_id, ru_cat in ru_cats.items():
         en_cat = en_cats.get(cat_id)
@@ -143,6 +165,7 @@ def build_trade2_bases(session: requests.Session | None = None, timeout: int = T
                 if _is_unique(ru_entry) and isinstance(ru_entry, dict) and isinstance(en_entry, dict):
                     if ru_entry.get("type") and en_entry.get("type"):
                         add(ru_entry.get("type"), en_entry.get("type"))
+                    add_unique(ru_entry, en_entry)
                 add(_entry_text(ru_entry), _entry_text(en_entry))
             continue
         mismatched += 1
@@ -152,6 +175,7 @@ def build_trade2_bases(session: requests.Session | None = None, timeout: int = T
             for ru_entry, en_entry in zip(ru_unique, en_unique):
                 if isinstance(ru_entry, dict) and isinstance(en_entry, dict):
                     add(ru_entry.get("type"), en_entry.get("type"))
+                    add_unique(ru_entry, en_entry)
         for ru_entry, en_entry in _align_by_anchor(ru_base, en_base, existing):
             add(_entry_text(ru_entry), _entry_text(en_entry))
     return {
@@ -159,6 +183,11 @@ def build_trade2_bases(session: requests.Session | None = None, timeout: int = T
         "mismatched_categories": mismatched,
         "ru": mapping_ru,
         "en": mapping_en,
+        "uniques_ru": uniques_ru,
+        "uniques_en": uniques_en,
+        "unique_bases": unique_bases,
+        "display_ru": display_ru,
+        "display_en": display_en,
     }
 
 
