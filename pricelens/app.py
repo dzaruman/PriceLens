@@ -16,10 +16,10 @@ from pricelens.config import (
     save_config,
 )
 from pricelens.item_text import parse_item_text
-from pricelens.mod_menu import ListingWindow, ModMenuWindow, build_mod_options
+from pricelens.mod_menu import ListingWindow, ModMenuWindow, build_mod_options, mod_menu_title
 from pricelens.mod_pricing import ModPriceChecker, ModPriceResult
 from pricelens.mod_stats import BaseTypes, ModStats
-from pricelens.trade_query import build_query_plans
+from pricelens.trade_query import build_query_plans, resolve_category, resolve_names
 from pricelens.dictionary import Dictionary
 from pricelens.hotkey import (
     HotkeyListener,
@@ -38,7 +38,7 @@ from pricelens.screen import (
     is_game_foreground,
     primary_monitor_size,
 )
-from pricelens.settings_window import SettingsWindow
+from pricelens.settings_window import SettingsWindow, interval_text
 from pricelens.tray import Tray
 from pricelens.updater import DEFAULT_REPO, UpdateManager, resolve_update_token
 from pricelens.version import __version__, display_version
@@ -133,10 +133,31 @@ class PriceEngine:
             self.snapshot = _empty_snapshot(league)
         return True
 
+    def set_refresh_minutes(self, minutes) -> bool:
+        try:
+            value = max(0, int(round(float(minutes))))
+        except (TypeError, ValueError):
+            return False
+        changed = value != self.refresh_minutes
+        self.refresh_minutes = value
+        self.config["refresh_minutes"] = value
+        return changed
+
     def _loop(self) -> None:
-        interval = max(0.0, float(self.refresh_minutes or 0) * 60.0)
-        while not self._stop.wait(interval):
-            self._refresh()
+        while not self._stop.is_set():
+            try:
+                minutes = float(self.refresh_minutes or 0)
+            except (TypeError, ValueError):
+                minutes = 0.0
+            if minutes <= 0:
+                # «вручную»: не крутим цикл вхолостую, но проверяем настройку раз в минуту
+                delay = 60.0
+            else:
+                delay = minutes * 60.0
+            if self._stop.wait(delay):
+                break
+            if minutes > 0:
+                self._refresh()
 
     def stop(self) -> None:
         self._stop.set()
@@ -1073,6 +1094,7 @@ def run(config_path: str = "config.json") -> None:
                     exalted_per_div=exalted,
                     selected_filters=[],
                     meta=meta,
+                    on_progress=result_queue.put,
                 )
             except Exception as exc:
                 print(f"Ошибка поиска плитки в trade2: {exc}", file=sys.stderr)
@@ -1086,37 +1108,41 @@ def run(config_path: str = "config.json") -> None:
         def poll() -> None:
             if tablet_trade_state.get("window") is not window:
                 return
+            drained = 0
             try:
-                result = result_queue.get_nowait()
+                while True:
+                    result = result_queue.get_nowait()
+                    drained += 1
+                    if tablet_trade_state.get("window") is not window:
+                        return
+                    partial = bool(getattr(result, "partial", False))
+                    rows = list(getattr(result, "listings", []) or [])
+                    try:
+                        _title, price_text, _links = mod_texts(result)
+                    except Exception:
+                        price_text = ""
+                    status = "" if rows or partial else (price_text or ("No listings found" if lang == "en" else "Ничего не найдено"))
+                    total = int(getattr(result, "total", 0) or 0)
+                    info = ""
+                    if total > 0:
+                        info = f"Listings: {total}" if lang == "en" else f"Лотов: {total}"
+                    try:
+                        window.update_content(
+                            rows=rows,
+                            status=status,
+                            searching=partial,
+                            search_url=str(getattr(result, "search_url", "") or ""),
+                            info_line=info,
+                        )
+                        pos = tablet_trade_state.get("pos")
+                        if pos:
+                            window.set_geometry(pos[0], pos[1])
+                    except Exception:
+                        pass
             except queue.Empty:
-                try:
-                    overlay.root.after(100, poll)
-                except Exception:
-                    pass
-                return
-            if tablet_trade_state.get("window") is not window:
-                return
-            rows = list(getattr(result, "listings", []) or [])
+                pass
             try:
-                _title, price_text, _links = mod_texts(result)
-            except Exception:
-                price_text = ""
-            status = "" if rows else (price_text or ("No listings found" if lang == "en" else "Ничего не найдено"))
-            total = int(getattr(result, "total", 0) or 0)
-            info = ""
-            if total > 0:
-                info = f"Listings: {total}" if lang == "en" else f"Лотов: {total}"
-            try:
-                window.update_content(
-                    rows=rows,
-                    status=status,
-                    searching=False,
-                    search_url=str(getattr(result, "search_url", "") or ""),
-                    info_line=info,
-                )
-                pos = tablet_trade_state.get("pos")
-                if pos:
-                    window.set_geometry(pos[0], pos[1])
+                overlay.root.after(100, poll)
             except Exception:
                 pass
 
@@ -1147,22 +1173,14 @@ def run(config_path: str = "config.json") -> None:
         if not item_id:
             return False
         item = parse_item_text(raw_text)
-        if (
-            item is not None
-            and item.rarity == "normal"
-            and item_id.startswith("base-")
-            and item_id.endswith("-tablet")
-        ):
-            return open_tablet_trade_window(raw_text, item, cursor, now)
-        if (
-            item is not None
-            and item.mods
-            and any(mod.matched for mod in build_mod_options(item, mod_stats, language))
-        ):
-            return open_mod_menu(raw_text, auto_search=True) is None
+        if item is not None and item.rarity in ("normal", "magic", "rare", "unique"):
+            if not engine.in_snapshot(item_id):
+                en_name, en_base = resolve_names(item, base_types, language)
+                if en_name or en_base:
+                    return open_tablet_trade_window(raw_text, item, cursor, now)
         return show_known_item(item_id, None, None, cursor, now)
 
-    def scan_and_show(cursor, now) -> bool:
+    def scan_and_show(cursor, now, quick: bool = False) -> bool:
         """Прочитать название из буфера (Ctrl+F), при неудаче — OCR области вокруг курсора."""
         if scan_clipboard_name(cursor, now):
             return True
@@ -1195,6 +1213,25 @@ def run(config_path: str = "config.json") -> None:
         if found:
             item_id = found[0]
             text = engine.plate_text(item_id)
+            if (
+                quick
+                and isinstance(item_id, str)
+                and item_id.startswith("base-")
+                and not engine.price_text(item_id)
+            ):
+                lang = cfg.get("game_language", "ru")
+                base_name = engine.name(item_id, lang)
+                if base_name:
+                    normal = "tablet" in item_id or "waystone" in item_id
+                    if str(lang).lower().startswith("en"):
+                        raw_text = f"Rarity: {'Normal' if normal else 'Rare'}\n{base_name}"
+                    else:
+                        raw_text = f"Редкость: {'Обычный' if normal else 'Редкий'}\n{base_name}"
+                    item = parse_item_text(raw_text)
+                    if item is not None:
+                        en_name, en_base = resolve_names(item, base_types, lang)
+                        if en_name or en_base:
+                            return open_tablet_trade_window(raw_text, item, cursor, now)
             if text:
                 bbox = tooltip_bbox(found[1], lines)
                 new_anchor = (bbox[0] + left, bbox[1] + top, bbox[2], bbox[3])
@@ -1251,25 +1288,56 @@ def run(config_path: str = "config.json") -> None:
         on_press=mod_event.set, on_error=on_hotkey_error, hotkey_id=0x504D
     )
 
-    def set_scan_hotkey(spec: str) -> None:
+    def set_scan_hotkey(spec: str) -> bool:
         norm = normalize_hotkey(spec)
         if not norm:
-            return
+            return False
+        other = normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F"
+        if norm == other:
+            return False
         cfg["scan_hotkey"] = norm
         save_config(config_file, cfg)
         configure_hotkey()
+        return True
 
-    def set_mod_scan_hotkey(spec: str) -> None:
+    def set_mod_scan_hotkey(spec: str) -> bool:
         norm = normalize_hotkey(spec)
         if not norm:
-            return
+            return False
+        other = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
+        if norm == other:
+            return False
         cfg["mod_scan_hotkey"] = norm
         save_config(config_file, cfg)
         configure_hotkey()
+        return True
+
+    def set_refresh_interval(minutes) -> None:
+        engine.set_refresh_minutes(minutes)
+        cfg["refresh_minutes"] = engine.refresh_minutes
+        save_config(config_file, cfg)
+        print(f"Автообновление цен: {interval_text(engine.refresh_minutes)}", file=sys.stderr)
 
     def set_updates_enabled(enabled: bool) -> None:
+        nonlocal updater
         cfg["update_enabled"] = bool(enabled)
         save_config(config_file, cfg)
+        if not frozen:
+            return
+        if enabled and updater is None:
+            updater = create_updater()
+            updater.start()
+        elif not enabled and updater is not None:
+            updater.stop()
+            updater = None
+            update_flag["available"] = False
+            update_flag["latest"] = ""
+            update_flag["status_text"] = ""
+            update_flag["busy"] = False
+            if tray is not None:
+                tray.set_update_state(None, "", False)
+        if tray is not None:
+            tray.refresh_menu()
 
     def set_game_language(language: str) -> None:
         if language not in GAME_LANGUAGES:
@@ -1335,6 +1403,9 @@ def run(config_path: str = "config.json") -> None:
             "latest_version": update_flag.get("latest") or "",
             "update_status": update_flag.get("status_text") or "",
             "update_busy": bool(update_flag.get("busy")),
+            "prices_busy": bool(price_refresh_state.get("busy")),
+            "prices_message": price_refresh_state.get("message") or "",
+            "prices_seq": int(price_refresh_state.get("seq") or 0),
         }
 
     def settings_closed() -> None:
@@ -1360,8 +1431,9 @@ def run(config_path: str = "config.json") -> None:
                 on_game_language_change=set_game_language,
                 on_league_change=set_league,
                 on_refresh_prices=request_price_refresh,
-                on_check_updates=request_check if updates_enabled else None,
-                on_apply_update=request_update if updates_enabled else None,
+                on_refresh_interval_change=set_refresh_interval,
+                on_check_updates=request_check if frozen else None,
+                on_apply_update=request_update if frozen else None,
                 on_toggle_updates=set_updates_enabled,
                 on_open_url=open_url,
                 on_close=settings_closed,
@@ -1488,6 +1560,7 @@ def run(config_path: str = "config.json") -> None:
                     exalted_per_div=exalted,
                     selected_filters=filters,
                     meta=meta,
+                    on_progress=window.post_result,
                 )
             except Exception as exc:
                 print(f"Ошибка прайс-чека модов: {exc}", file=sys.stderr)
@@ -1513,15 +1586,20 @@ def run(config_path: str = "config.json") -> None:
             plans = fallback_unique_plans(item, base_types, lang)
         language_cfg = cfg.get("game_language", "ru")
         league = cfg.get("league", "")
-        title = item.name if item.is_unique else (item.base_type or item.name or "PriceLens")
+        title = mod_menu_title(item)
         if item.is_unique and item.base_type:
             subtitle = f"{item.name} · {item.base_type}" if item.name and item.name != item.base_type else item.base_type
         else:
             subtitle = item.name or ""
+        is_tablet = (
+            resolve_category(item) == "map.tablet"
+            or getattr(item, "uses_remaining", None) is not None
+        )
         item_meta = {
             "level": item.item_level,
             "rarity": item.rarity or "rare",
             "corrupted": bool(item.corrupted),
+            "tablet": is_tablet,
         }
         weapon_dps = item.weapon_dps()
         if weapon_dps:
@@ -1680,7 +1758,7 @@ def run(config_path: str = "config.json") -> None:
                     mod_error = mod_error_pending["data"]
                     mod_error_pending["data"] = None
                 if menu_text:
-                    error_result = open_mod_menu(menu_text)
+                    error_result = open_mod_menu(menu_text, auto_search=True)
                     if error_result is not None:
                         show_mod_plate(error_result, cursor, now)
                     return
@@ -1715,7 +1793,7 @@ def run(config_path: str = "config.json") -> None:
                 if mod_triggered:
                     return
                 close_tablet_trade_window()
-                if not scan_and_show(cursor, now):
+                if not scan_and_show(cursor, now, quick=True):
                     if state["shown"]:
                         overlay.hide()
                     reset_show()
@@ -1744,10 +1822,12 @@ def run(config_path: str = "config.json") -> None:
                 delay = max(10, int(min(base_delay, tick_budget)))
                 overlay.root.after(delay, tick)
 
-    updates_enabled = bool(getattr(sys, "frozen", False)) and bool(cfg.get("update_enabled", True))
+    frozen = bool(getattr(sys, "frozen", False))
+    updates_enabled = frozen and bool(cfg.get("update_enabled", True))
     updater = None
     tray = None
     logged_update = {"version": None, "error": None}
+    price_refresh_state = {"busy": False, "seq": 0, "message": ""}
 
     def on_update_state(update_state: dict) -> None:
         presentation = update_tray_presentation(update_state)
@@ -1778,28 +1858,35 @@ def run(config_path: str = "config.json") -> None:
             updater.apply_async(quit_event.set)
 
     def request_price_refresh() -> None:
+        if price_refresh_state["busy"]:
+            return
+        price_refresh_state["busy"] = True
+        price_refresh_state["message"] = ""
+
         def worker() -> None:
-            ok = engine.refresh_now()
+            try:
+                ok = engine.refresh_now()
+            except Exception:
+                ok = False
             if ok:
-                print(f"Цены обновлены: {format_updated_at(engine.plate_data().get('fetched_at'))}", file=sys.stderr)
+                when = format_updated_at(engine.plate_data().get("fetched_at"))
+                message = f"Цены обновлены{f' в {when}' if when else ''}"
             else:
-                print("Не удалось обновить цены (сеть или идёт другое обновление)", file=sys.stderr)
+                message = "Не удалось обновить цены"
+            print(message, file=sys.stderr)
+            price_refresh_state["message"] = message
+            price_refresh_state["busy"] = False
+            price_refresh_state["seq"] += 1
+            if tray is not None:
+                try:
+                    tray.notify("PriceLens", message)
+                except Exception:
+                    pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=True, name="pricelens-price-refresh").start()
 
-    tray = Tray(
-        PROJECT_ROOT / "assets" / "app.png",
-        quit_event.set,
-        on_check_updates=request_check if updates_enabled else None,
-        on_apply_update=request_update if updates_enabled else None,
-        on_refresh_prices=request_price_refresh,
-        on_open_settings=settings_request.set,
-    )
-    if not tray.start():
-        print("Трей-иконка недоступна", file=sys.stderr)
-    configure_hotkey()
-    if updates_enabled:
-        updater = UpdateManager(
+    def create_updater() -> UpdateManager:
+        return UpdateManager(
             current_version=__version__,
             repo=cfg.get("update_repo") or DEFAULT_REPO,
             app_dir=Path(sys.executable).resolve().parent,
@@ -1809,6 +1896,21 @@ def run(config_path: str = "config.json") -> None:
             on_state=on_update_state,
             parent_pid=os.getpid(),
         )
+
+    tray = Tray(
+        PROJECT_ROOT / "assets" / "app.png",
+        quit_event.set,
+        on_check_updates=request_check if frozen else None,
+        on_apply_update=request_update if frozen else None,
+        on_refresh_prices=request_price_refresh,
+        on_open_settings=settings_request.set,
+        is_updates_enabled=lambda: bool(cfg.get("update_enabled", True)),
+    )
+    if not tray.start():
+        print("Трей-иконка недоступна", file=sys.stderr)
+    configure_hotkey()
+    if updates_enabled:
+        updater = create_updater()
         updater.start()
     overlay.root.after(cfg["poll_ms"], tick)
     try:

@@ -295,3 +295,49 @@ def test_parse_tablet_usage_line_is_ignored_as_meta():
     )
     assert en is not None
     assert [mod.text for mod in en.mods] == ["+10 to Strength"]
+
+
+def test_parse_tablet_charges_line_stores_uses_remaining():
+    ru = parse_item_text(
+        "Класс предмета: Плитки\n"
+        "Редкость: Редкий\n"
+        "Фантастический эдикт\n"
+        "Плитка Экспедиции\n"
+        "--------\n"
+        "Уровень предмета: 82\n"
+        "--------\n"
+        "Добавляет калгууранскую экспедицию на карту\n"
+        "Осталось зарядов - 10\n"
+        "--------\n"
+        "27% повышение количества золота, выпадающего на карте\n"
+    )
+    assert ru is not None
+    assert ru.uses_remaining == 10
+    assert ru.item_class == "Плитки"
+    assert ru.base_type == "Плитка Экспедиции"
+    assert any(mod.text == "Осталось зарядов - 10" for mod in ru.mods)
+
+    en = parse_item_text(
+        "Item Class: Tablets\n"
+        "Rarity: Rare\n"
+        "Mythic Liturgy\n"
+        "Expedition Tablet\n"
+        "--------\n"
+        "Item Level: 82\n"
+        "--------\n"
+        "Adds a Kalguuran Expedition to a Map\n"
+        "20 uses remaining\n"
+    )
+    assert en is not None
+    assert en.uses_remaining == 20
+    assert any(mod.text == "20 uses remaining" for mod in en.mods)
+
+    single = parse_item_text(
+        "Item Class: Tablets\n"
+        "Rarity: Normal\n"
+        "Irradiated Tablet\n"
+        "--------\n"
+        "Adds Irradiated to a Map 1 use remaining\n"
+    )
+    assert single is not None
+    assert single.uses_remaining == 1

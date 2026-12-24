@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import math
 import queue
+import re
 import sys
 import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from pricelens.item_text import Item
+from pricelens.item_text import Item, parse_uses_line
 from pricelens.mod_stats import ModStats
+from pricelens.trade_query import TABLET_USES_STAT_ID
 
 BG_KEY = "#010203"
 BG_PANEL = "#12141c"
@@ -27,7 +29,7 @@ C_DARK = "#080d12"
 C_SEP = "#2a2214"
 
 PANEL_W = 500
-HEADER_H = 78
+HEADER_H = 52
 META_H = 58
 TABLE_HEAD_H = 24
 ROWS_TOP_PAD = 4
@@ -56,6 +58,46 @@ LISTING_EMPTY_H = 42
 LISTING_FOOTER_H = 66
 AUTO_SEARCH_DELAY_MS = 600
 AUTO_SEARCH_RETRY_MS = 150
+
+# Единое окно прайс-чека: моды слева, лоты и превью справа
+PIPELINE_H = 0
+MODS_COL_W = PANEL_W
+LISTING_COL_W = 430
+PREVIEW_COL_W = 275
+UNIFIED_W = MODS_COL_W + LISTING_COL_W + PREVIEW_COL_W
+MODS_FOOTER_H = 46
+LISTING_HEADER_BLOCK = 84
+LISTING_FOOTER_H = 46
+
+# Горизонтальная прокрутка текста свойств (модов)
+PROP_TEXT_X = 42.0
+PROP_TEXT_RIGHT = 324.0
+PROP_VIEW_W = PROP_TEXT_RIGHT - PROP_TEXT_X
+PROP_HBAR_H = 4.5
+
+# Бар диапазона для числовых свойств (ползунок с двумя регулируемыми сторонами)
+# Код бара оставлен, но пока скрыт: False — не рисовать и не занимать место в строках.
+PROP_RANGE_BARS_ENABLED = False
+PROP_RANGE_H = 16.0
+PROP_RANGE_GAP = 3.0
+PROP_RANGE_BOTTOM_PAD = 4.0
+PROP_RANGE_HANDLE_HIT = 7.0
+C_RANGE_FILL = "#b8925a"
+C_RANGE_HANDLE = C_GOLD_BRIGHT
+C_RANGE_HANDLE_EDGE = "#16110a"
+
+_CURRENCY_SORT_FACTORS = {
+    "divine": 1.0,
+    "exalted": 1.0 / 25.0,
+    "chaos": 1.0 / 10.0,
+    "mirror": 1000.0,
+    "regal": 0.02,
+    "alchemy": 0.005,
+    "augment": 0.001,
+    "augmentation": 0.001,
+    "transmute": 0.0005,
+    "transmutation": 0.0005,
+}
 
 _MATCH_KINDS = ("implicit", "enchant", "fractured", "desecrated", "rune")
 
@@ -210,6 +252,107 @@ class ModOption:
         return ""
 
 
+_STAT_NEGATIVE_RE = re.compile(
+    r"(?:минус|отрицательн|\bnegative\b|\bminus\b)",
+    re.IGNORECASE,
+)
+_STAT_MINUS_NUMBER_RE = re.compile(r"(?:^|[\s(])[-−–]\s*\d")
+_STAT_NEGATIVE_ID_TOKENS = ("negative", "minus")
+
+
+def _stat_allows_negative(stat: ModStat) -> bool:
+    """Может ли свойство уходить в отрицательные значения."""
+    value = getattr(stat, "value", None)
+    if value is not None:
+        try:
+            if float(value) < 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    text = f"{getattr(stat, 'text', '') or ''}\n{getattr(stat, 'raw', '') or ''}"
+    if _STAT_MINUS_NUMBER_RE.search(text):
+        return True
+    low = text.lower().replace("ё", "е")
+    if _STAT_NEGATIVE_RE.search(low):
+        return True
+    stat_id = str(getattr(stat, "stat_id", "") or "").lower()
+    return any(token in stat_id for token in _STAT_NEGATIVE_ID_TOKENS)
+
+
+def _stat_value_step(stat: ModStat) -> tuple[float, int]:
+    """Шаг изменения значения и число знаков после запятой."""
+    decimal = False
+    for field_name in ("min_text", "max_text"):
+        raw = str(getattr(stat, field_name, "") or "")
+        if "." in raw or "," in raw:
+            decimal = True
+            break
+    value = getattr(stat, "value", None)
+    try:
+        number = float(value)
+        if abs(number - round(number)) > 1e-9:
+            decimal = True
+    except (TypeError, ValueError):
+        pass
+    return (0.1, 1) if decimal else (1.0, 0)
+
+
+def _stat_bar_domain(stat: ModStat) -> tuple[float, float, float, int] | None:
+    """Границы шкалы бара (low, high, step, digits) для числового свойства."""
+    value = getattr(stat, "value", None)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    step, digits = _stat_value_step(stat)
+
+    def ceil_step(raw: float) -> float:
+        return round(math.ceil(round(raw / step, 9)) * step, 6)
+
+    def floor_step(raw: float) -> float:
+        return round(math.floor(round(raw / step, 9)) * step, 6)
+
+    magnitude = abs(number) if abs(number) > 1e-9 else step
+    if _stat_allows_negative(stat):
+        if number < 0:
+            low = floor_step(number * 1.5)
+            high = ceil_step(max(magnitude * 0.5, step))
+        else:
+            low = -ceil_step(max(magnitude * 0.5, step))
+            high = ceil_step(number * 1.5)
+    else:
+        low = 0.0
+        high = ceil_step(max(number * 1.5, step))
+    if high <= low:
+        high = round(low + step, 6)
+    return low, high, step, digits
+
+
+def _stat_has_range_bar(stat: ModStat) -> bool:
+    return bool(getattr(stat, "matched", False)) and _stat_bar_domain(stat) is not None
+
+
+def _bar_value_at(ratio: float, low: float, high: float, step: float) -> float:
+    """Значение бара по доле 0..1 с округлением к шагу."""
+    ratio = max(0.0, min(1.0, float(ratio)))
+    span = float(high) - float(low)
+    if span <= 0.0 or step <= 0.0:
+        return float(low)
+    raw = float(low) + span * ratio
+    steps = math.floor(round((raw - float(low)) / step, 9) + 0.5)
+    value = float(low) + steps * step
+    value = max(float(low), min(float(high), value))
+    return round(value, 6)
+
+
+def _format_bar_value(value: float, digits: int) -> str:
+    if digits <= 0:
+        return str(int(round(float(value))))
+    return format_number(round(float(value), digits))
+
+
 def _build_stat_option(text: str, raw: str, values, kind: str, match, fractured_match) -> ModStat:
     value = values[0] if values else None
     better = match.better if match else 1
@@ -246,6 +389,24 @@ def _build_stat_option(text: str, raw: str, values, kind: str, match, fractured_
     )
 
 
+def _build_uses_stat(text: str, raw: str, value: int) -> ModStat:
+    """Свойство плитки «Осталось зарядов - N» / «N uses remaining» как фильтр trade2."""
+    return ModStat(
+        text=text,
+        raw=raw,
+        kind="implicit",
+        stat_id=TABLET_USES_STAT_ID,
+        stat_ids=[TABLET_USES_STAT_ID],
+        matched=True,
+        value=float(value),
+        better=1,
+        placeholders=1,
+        min_text=str(value),
+        max_text=str(value),
+        selected=True,
+    )
+
+
 def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: str = "ru") -> list[ModOption]:
     if item is None:
         return []
@@ -258,6 +419,12 @@ def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: s
         stat_options: list[ModStat] = []
         for line in mod.stat_lines():
             kind = line.kind if line.kind in _MATCH_KINDS else mod_kind
+            uses = parse_uses_line(line.text)
+            if uses is None and line.raw:
+                uses = parse_uses_line(line.raw)
+            if uses is not None:
+                stat_options.append(_build_uses_stat(line.text, line.raw, uses))
+                continue
             match = stats.match(line.text, lang, kind, weapon=weapon)
             if match is None and line.raw:
                 match = stats.match(line.raw, lang, kind, weapon=weapon)
@@ -294,11 +461,12 @@ def selected_stat_ids(options) -> set[str]:
 def _stat_search_ids(stat: ModStat, fractured: bool) -> list[str]:
     if fractured and stat.fractured_stat_id:
         return [stat.fractured_stat_id]
-    ids: list[str] = []
-    for stat_id in list(stat.stat_ids or []) + [stat.stat_id]:
-        if stat_id and stat_id not in ids:
-            ids.append(stat_id)
-    return ids
+    # Один id на мод: trade2 отклоняет запросы с десятками фильтров
+    # («Query is too complex»). Основной id соответствует типу мода.
+    for stat_id in [stat.stat_id] + list(stat.stat_ids or []):
+        if stat_id:
+            return [stat_id]
+    return []
 
 
 def selected_filters(options) -> list[dict]:
@@ -364,6 +532,15 @@ def default_info_text(result, language: str = "ru") -> str:
         if getattr(result, "plan", "") == "base":
             parts.append("Без модов" if lang == "ru" else "Without mods")
     return " · ".join(parts)
+
+
+def mod_menu_title(item) -> str:
+    """Заголовок окна прайс-чека: категория предмета и название базы."""
+    title = str((item.name if item.is_unique else (item.base_type or item.name)) or "PriceLens")
+    category = str(getattr(item, "item_class", "") or "").strip()
+    if category:
+        return f"{category} · {title}"
+    return title
 
 
 def _plural_ru(value: int, one: str, few: str, many: str) -> str:
@@ -475,7 +652,6 @@ class ListingWindow:
         self._search_url = ""
         self._info_line = ""
         self._button_rect = None
-        self._search_rect = None
         self._scale = self._detect_scale(parent)
         self._cw = max(1, int(round(LISTING_W * self._scale)))
         self._currency_cache: dict[str, str] = {}
@@ -485,7 +661,6 @@ class ListingWindow:
         self._searching = False
         self._closed = False
         self._drag = None
-        self._close_rect = None
         self._hover_row: int | None = None
         self._preview: ListingPreview | None = None
         self._preview_row: int | None = None
@@ -565,7 +740,7 @@ class ListingWindow:
         self._searching = bool(searching)
         self._info_line = str(info_line or "")
         if search_url is not None:
-            self._search_url = str(search_url or "") if not self._searching else ""
+            self._search_url = str(search_url or "")
         new_h = max(1, int(round(self._logical_height() * self._scale)))
         if new_h != self._ch:
             self._ch = new_h
@@ -658,10 +833,6 @@ class ListingWindow:
 
         title = "Найденные предметы" if self._language == "ru" else "Listings"
         self._text(16, 12, title, FONT_FAMILY, 14, NAME_FG, weight="bold")
-        cx, cy, r = W - 26, 26, 5.5
-        self._line(cx - r, cy - r, cx + r, cy + r, NAME_FG, 1.4)
-        self._line(cx - r, cy + r, cx + r, cy - r, NAME_FG, 1.4)
-        self._close_rect = (cx - 12, cy - 12, cx + 12, cy + 12)
 
         header_labels = self._column_headers()
         for (key, x, width), label in zip(LISTING_COLUMNS, header_labels):
@@ -703,13 +874,12 @@ class ListingWindow:
                 y += LISTING_ROW_H
             hint = "Shift — предмет" if self._language == "ru" else "Shift — item"
             hint_color = C_GOLD_BRIGHT if self._hover_row is not None else MUTED_FG
-            self._text(W - 44, 17, hint, FONT_FAMILY, 10.5, hint_color, anchor="e", weight="semibold")
+            self._text(W - 16, 17, hint, FONT_FAMILY, 10.5, hint_color, anchor="e", weight="semibold")
 
         self._draw_footer(W, H)
 
     def _draw_footer(self, W: float, H: float) -> None:
         self._button_rect = None
-        self._search_rect = None
         footer_top = H - LISTING_FOOTER_H
         self._line(14, footer_top, W - 14, footer_top, C_SEP, 1.0)
         if self._info_line:
@@ -719,24 +889,9 @@ class ListingWindow:
         by0 = by1 - 28
         by_mid = (by0 + by1) / 2.0
 
-        sx1 = W - 14
-        sx0 = sx1 - 88
-        search_disabled = self._searching or self._on_search is None
-        search_fill = "#0c0f14" if search_disabled else "#b8925a"
-        search_outline = C_CARD_LINE if search_disabled else C_GOLD_BRIGHT
-        search_color = "#6b625a" if search_disabled else "#16110a"
-        self._poly(sx0, by0, sx1, by1, 4, fill=search_fill, outline=search_outline, width=1.2)
-        search_label = "Найти" if self._language == "ru" else "Search"
-        self._text(
-            (sx0 + sx1) / 2.0, by_mid, search_label,
-            FONT_FAMILY, 12.5, search_color, anchor="center", weight="semibold",
-        )
-        if not search_disabled:
-            self._search_rect = (sx0, by0, sx1, by1)
-
-        bx1 = sx0 - 8
+        bx1 = W - 14
         bx0 = bx1 - 126
-        disabled = not self._search_url or self._searching
+        disabled = not self._search_url
         fill = "#0c0f14" if disabled else C_DARK
         outline = C_CARD_LINE if disabled else C_GOLD
         color = "#6b625a" if disabled else FG_TEXT
@@ -748,11 +903,6 @@ class ListingWindow:
         )
         if not disabled:
             self._button_rect = (bx0, by0, bx1, by1)
-
-    def _request_search(self) -> None:
-        if self._searching or self._on_search is None:
-            return
-        self._on_search()
 
     def _column_headers(self) -> list[str]:
         if self._language == "ru":
@@ -896,20 +1046,10 @@ class ListingWindow:
     def _on_press(self, event) -> None:
         lx = event.x / self._scale
         ly = event.y / self._scale
-        if self._close_rect is not None:
-            x0, y0, x1, y1 = self._close_rect
-            if x0 <= lx <= x1 and y0 <= ly <= y1:
-                self.close()
-                return
         if self._button_rect is not None:
             x0, y0, x1, y1 = self._button_rect
             if x0 <= lx <= x1 and y0 <= ly <= y1:
                 self._open_site()
-                return
-        if self._search_rect is not None:
-            x0, y0, x1, y1 = self._search_rect
-            if x0 <= lx <= x1 and y0 <= ly <= y1:
-                self._request_search()
                 return
         if ly < 42:
             try:
@@ -1096,6 +1236,14 @@ class ListingPreview:
         else:
             explicit_color = BODY_FG
         lines: list[tuple[str, str]] = []
+        sockets = data.get("sockets") if isinstance(data.get("sockets"), list) else []
+        socket_items = [socket for socket in sockets if isinstance(socket, dict)]
+        if socket_items:
+            symbols = " ".join("●" if socket.get("filled") else "○" for socket in socket_items)
+            lines.append((
+                f"Гнёзда: {symbols}" if self._language == "ru" else f"Sockets: {symbols}",
+                "#c9a35a",
+            ))
         mods = data.get("mods") if isinstance(data.get("mods"), list) else []
         for mod in mods:
             if not isinstance(mod, dict):
@@ -1116,7 +1264,12 @@ class ListingPreview:
                 color = "#c25d38" if "Оскверн" in text else MUTED_FG
             else:
                 color = explicit_color
-            lines.append((_fit(text, 36), color))
+            parts = [part.strip() for part in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if part.strip()]
+            for part in parts:
+                if kind == "rune":
+                    lines.append((f"● {_fit(part, 34)}", color))
+                else:
+                    lines.append((_fit(part, 36), color))
         if not lines:
             lines.append(("Без модов" if self._language == "ru" else "No mods", MUTED_FG))
         if len(lines) > _PREVIEW_MAX_LINES:
@@ -1265,18 +1418,36 @@ class ModMenuWindow:
         self._hover_region = False
         self._poll_job = None
         self._entries: list = []
+        # Отдельное окно списка больше не создаётся: лоты и превью встроены в это окно.
+        # Атрибут оставлен для совместимости проверок попадания курсора.
         self._listing: ListingWindow | None = None
         self._listing_offset: tuple[int, int] | None = None
+        self._rows: list[dict] = []
+        self._status = ""
+        self._searching = False
+        self._info_line = ""
+        self._selected_listing: int | None = None
+        self._sort = "price-asc"
+        self._toast_text = ""
+        self._toast_job = None
+        self._icon_cache: dict[str, object] = {}
+        self._hscroll: dict[int, float] = {}
+        self._hbars: list[dict] = []
+        self._hbar_drag: dict | None = None
+        self._range_bars: list[dict] = []
+        self._range_drag: dict | None = None
+        self._fonts: dict = {}
         self._click_was_down = _left_button_pressed()
         meta = dict(item_meta or {})
         rarity = str(meta.get("rarity") or "rare").lower()
         if rarity not in ("normal", "magic", "rare", "unique"):
             rarity = "rare"
+        self._is_tablet = bool(meta.get("tablet"))
         self._meta = {
             "level": str(meta.get("level") or ""),
             "rarity": rarity,
             "corrupted": bool(meta.get("corrupted")),
-            "base": bool(meta.get("base", True)),
+            "base": True if self._is_tablet else bool(meta.get("base", False)),
         }
         weapon = meta.get("weapon") if isinstance(meta.get("weapon"), dict) else {}
         self._weapon = {
@@ -1285,21 +1456,29 @@ class ModMenuWindow:
             if weapon.get(key) is not None
         }
         self._has_weapon = bool(self._weapon)
-        self._rows_top = ROWS_TOP + (DPS_ROW_H if self._has_weapon else 0)
+        self._rows_top = PIPELINE_H + ROWS_TOP + (DPS_ROW_H if self._has_weapon else 0)
 
         self._scale = self._detect_scale(parent)
-        self._cw = max(1, int(round(PANEL_W * self._scale)))
+        try:
+            screen_px_w = float(parent.winfo_screenwidth())
+            if UNIFIED_W * self._scale > screen_px_w - 24.0:
+                self._scale = max(0.70, (screen_px_w - 24.0) / UNIFIED_W)
+        except Exception:
+            pass
+        self._cw = max(1, int(round(UNIFIED_W * self._scale)))
 
-        self._content_h = self._layout_height()
         screen_h = self._screen_height()
-        max_h_logical = max(160.0, screen_h * MAX_ROWS_AREA_FRAC)
-        available_h = screen_h - 70.0 - self._rows_top
-        if available_h > 120.0:
-            max_h_logical = min(max_h_logical, available_h)
-        rows_area_h = min(self._content_h, max_h_logical)
-        self._rows_area_h = max(0.0, rows_area_h)
-        self._scroll_max = max(0.0, self._content_h - self._rows_area_h)
-        self._h_logical = self._rows_top + self._rows_area_h
+        available_total = max(320.0, screen_h - 28.0)
+        layout_h = self._layout_height()
+        content_needed = max(
+            layout_h + (self._rows_top - PIPELINE_H) + MODS_FOOTER_H,
+            LISTING_HEADER_BLOCK + LISTING_MAX_ROWS * LISTING_ROW_H + LISTING_FOOTER_H + 8,
+            430.0,
+        )
+        self._content_h = min(content_needed, max(300.0, available_total - PIPELINE_H))
+        self._rows_area_h = max(60.0, self._content_h - (self._rows_top - PIPELINE_H) - MODS_FOOTER_H)
+        self._scroll_max = max(0.0, layout_h - self._rows_area_h)
+        self._h_logical = PIPELINE_H + self._content_h
         self._ch = max(1, int(round(self._h_logical * self._scale)))
 
         self.window = tk.Toplevel(parent)
@@ -1398,16 +1577,65 @@ class ModMenuWindow:
         lines = textwrap.wrap(str(text or ""), width=width, break_long_words=False, break_on_hyphens=False)
         return lines or [""]
 
-    def _stat_lines(self, stat: ModStat) -> list[str]:
-        wrap_chars = TEXT_WRAP_CHARS
-        all_lines = self._text_lines(stat.text or "—", wrap_chars)
-        lines = all_lines[:ROW_MAX_LINES]
-        if len(all_lines) > ROW_MAX_LINES:
-            lines[-1] = lines[-1][: max(1, wrap_chars - 2)].rstrip() + "…"
-        return lines
+    def _font_for(self, size: float, weight: str = "normal"):
+        key = (size, weight)
+        cached = self._fonts.get(key)
+        if cached is not None:
+            return cached
+        try:
+            import tkinter.font as tkfont
+
+            spec = self._font_spec(size, weight)
+            font = tkfont.Font(family=spec[0], size=spec[1], weight=spec[2])
+        except Exception:
+            font = None
+        self._fonts[key] = font
+        return font
+
+    def _text_width(self, text: str, size: float = 12.5, weight: str = "normal") -> float:
+        value = str(text or "")
+        if not value:
+            return 0.0
+        font = self._font_for(size, weight)
+        if font is not None:
+            try:
+                return float(font.measure(value)) / self._scale
+            except Exception:
+                pass
+        return len(value) * 6.2
+
+    def _visible_slice(self, text: str, offset: float, view_w: float, size: float = 12.5, weight: str = "normal") -> str:
+        """Видимый фрагмент текста при горизонтальной прокрутке (по границам символов)."""
+        value = str(text or "")
+        if not value:
+            return ""
+        font = self._font_for(size, weight)
+        if font is None:
+            return _fit(value, max(1, int(view_w / 6.2)))
+        try:
+            widths = [float(font.measure(ch)) / self._scale for ch in value]
+        except Exception:
+            return value
+        total = sum(widths)
+        if total <= view_w:
+            return value
+        start = 0
+        passed = 0.0
+        while start < len(value) and passed < offset:
+            passed += widths[start]
+            start += 1
+        # если offset попал внутрь символа, не показываем его обрезанным слева
+        end = start
+        used = 0.0
+        while end < len(value) and used + widths[end] <= view_w:
+            used += widths[end]
+            end += 1
+        return value[start:end]
 
     def _stat_block_height(self, stat: ModStat) -> float:
-        return max(len(self._stat_lines(stat)) * ROW_LINE_HEIGHT, FIELD_H + 2)
+        if PROP_RANGE_BARS_ENABLED and _stat_has_range_bar(stat):
+            return max(ROW_LINE_HEIGHT + PROP_RANGE_GAP + PROP_RANGE_H + PROP_RANGE_BOTTOM_PAD, FIELD_H + 2)
+        return max(ROW_LINE_HEIGHT + PROP_HBAR_H + 4.0, FIELD_H + 2)
 
     def _row_height(self, option: ModOption) -> float:
         stats_h = sum(self._stat_block_height(stat) for stat in option.stats)
@@ -1517,10 +1745,16 @@ class ModMenuWindow:
         self._destroy_entries()
         self.canvas.delete("ui")
         self._regions = []
+        self._hbars = []
+        self._range_bars = []
         self._draw_bg()
+        self._draw_column_separators()
         self._draw_header()
         self._draw_meta()
         self._draw_rows()
+        self._draw_mods_footer()
+        self._draw_listings_column()
+        self._draw_preview_column()
 
     def _draw_bg(self) -> None:
         W = self._cw / self._scale
@@ -1536,16 +1770,466 @@ class ModMenuWindow:
         ):
             self._line(x0, y0, x1, y1, "#e8c684", 1.8)
 
+    def _mods_counts(self) -> tuple[int, int]:
+        matched = sum(1 for option in self._options if option.matched)
+        selected = sum(1 for option in self._options if option.matched and option.selected)
+        return selected, matched
+
+    def _manual_search(self) -> None:
+        self._cancel_auto_search()
+        if not self._closed:
+            self._start_search()
+
+    def _draw_column_separators(self) -> None:
+        H = self._h_logical
+        for x in (MODS_COL_W, MODS_COL_W + LISTING_COL_W):
+            self._line(x, PIPELINE_H + 10.0, x, H - 10.0, "#1d2330", 1.0)
+
+    def _draw_mods_footer(self) -> None:
+        H = self._h_logical
+        ru = self._language == "ru"
+        y_line = H - MODS_FOOTER_H
+        self._line(12, y_line, MODS_COL_W - 12, y_line, C_SEP, 1.0)
+        selected, matched = self._mods_counts()
+        count_text = f"Выбрано {selected} из {matched}" if ru else f"Selected {selected} of {matched}"
+        self._text(16, y_line + MODS_FOOTER_H / 2.0, count_text, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+
+        by1 = H - 9.0
+        by0 = by1 - 28.0
+        clear_w = 66.0
+        cx1 = MODS_COL_W - 14.0
+        cx0 = cx1 - clear_w
+
+        can_clear = selected > 0
+        self._poly(cx0, by0, cx1, by1, 4, fill=C_DARK if can_clear else "#0c0f14",
+                   outline=C_GOLD if can_clear else C_CARD_LINE, width=1.1)
+        self._text((cx0 + cx1) / 2.0, (by0 + by1) / 2.0, "Снять" if ru else "Clear", FONT_FAMILY,
+                   11.5, FG_TEXT if can_clear else "#6b625a", anchor="center")
+        if can_clear:
+            self._region(cx0, by0, cx1, by1, self._clear_all_mods)
+
+    def _price_value(self, row: dict) -> float:
+        text = str(row.get("price") or "").replace(",", ".")
+        digits = ""
+        dot_seen = False
+        for ch in text:
+            if ch.isdigit():
+                digits += ch
+            elif ch == "." and not dot_seen:
+                digits += ch
+                dot_seen = True
+            elif digits:
+                break
+        try:
+            amount = float(digits)
+        except ValueError:
+            amount = 0.0
+        currency = str(row.get("currency") or "").strip().lower()
+        return amount * _CURRENCY_SORT_FACTORS.get(currency, 1.0)
+
+    def _sorted_rows(self) -> list[dict]:
+        rows = list(self._rows[:LISTING_MAX_ROWS])
+        if self._sort == "price-desc":
+            rows.sort(key=self._price_value, reverse=True)
+        elif self._sort == "fresh":
+            rows.sort(key=lambda r: str(r.get("indexed") or ""), reverse=True)
+        else:
+            rows.sort(key=self._price_value)
+        return rows
+
+    def _set_sort(self, key: str) -> None:
+        if key not in ("price-asc", "price-desc", "fresh"):
+            return
+        self._sort = key
+        self._selected_listing = 0 if self._rows else None
+        self._render()
+
+    def _select_listing(self, index: int) -> None:
+        if index < 0 or index >= len(self._rows):
+            return
+        self._selected_listing = index
+        self._render()
+
+    def _listing_summary(self) -> str:
+        ru = self._language == "ru"
+        if self._searching and not self._rows:
+            return "Ищу похожие предметы…" if ru else "Searching similar items…"
+        result = self._result
+        if result is None:
+            return ""
+        rows = self._rows
+        total = int(getattr(result, "total", 0) or 0)
+        partial = bool(getattr(result, "partial", False))
+        if not rows and not partial and total <= 0:
+            error_text = self._error_text(result)
+            if error_text and error_text not in ("Цена не найдена", "Price not found"):
+                return error_text
+            return "Ничего не найдено" if ru else "Nothing found"
+        price_text = ""
+        if self._price_text_fn is not None:
+            try:
+                price_text = self._price_text_fn(result) or ""
+            except Exception:
+                price_text = ""
+        if not price_text and getattr(result, "price_div", None):
+            price_text = default_price_text(result)
+        info = self._info_line
+        parts: list[str] = []
+        if price_text:
+            parts.append((f"Медиана {price_text}" if ru else f"Median {price_text}"))
+        if info:
+            parts.append(info)
+        elif total:
+            parts.append((f"{total} лотов" if ru else f"{total} listings"))
+        return " · ".join(parts)
+
+    def _currency_photo(self, currency: str):
+        key = str(currency or "").strip().lower()
+        if not key:
+            return None
+        if key in self._icon_cache:
+            return self._icon_cache[key]
+        icon = None
+        try:
+            from PIL import Image, ImageTk
+
+            candidates: list[Path] = []
+            if getattr(sys, "frozen", False):
+                exe_dir = Path(sys.executable).resolve().parent
+                candidates.extend([exe_dir / "cache" / "icons", exe_dir.parent / "cache" / "icons"])
+            candidates.append(Path(__file__).resolve().parent.parent / "cache" / "icons")
+            icon_path = next((folder / f"{key}.webp" for folder in candidates if (folder / f"{key}.webp").exists()), None)
+            if icon_path is not None:
+                size = max(12, int(round(16 * self._scale)))
+                with Image.open(icon_path) as img:
+                    resized = img.convert("RGBA").resize((size, size), Image.LANCZOS)
+                    icon = ImageTk.PhotoImage(resized, master=self.window)
+        except Exception:
+            icon = None
+        self._icon_cache[key] = icon
+        return icon
+
+    def _draw_listings_column(self) -> None:
+        x0 = MODS_COL_W
+        Wc = LISTING_COL_W
+        top = PIPELINE_H
+        H = self._h_logical
+        ru = self._language == "ru"
+        self._text(x0 + 14, top + 14, "Найденные предметы" if ru else "Listings", FONT_FAMILY, 14, NAME_FG, weight="bold")
+        summary = self._listing_summary()
+        if summary:
+            self._text(x0 + 14, top + 36, _fit(summary, 54), FONT_FAMILY, 11.5, MUTED_FG)
+
+        head_y = top + LISTING_HEADER_BLOCK - 22.0
+        headers = ("Цена", "Ур.", "Выставлен", "Продавец") if ru else ("Price", "Lvl", "Listed", "Seller")
+        for rx, label in zip((12.0, 124.0, 164.0, 266.0), headers):
+            self._text(x0 + rx, head_y, label, FONT_FAMILY, 10.5, MUTED_FG, weight="semibold")
+        self._line(x0 + 10, top + LISTING_HEADER_BLOCK - 2.0, x0 + Wc - 10, top + LISTING_HEADER_BLOCK - 2.0, C_SEP, 1.0)
+
+        rows_top = top + LISTING_HEADER_BLOCK
+        footer_top = H - LISTING_FOOTER_H
+        max_visible = max(0, min(LISTING_MAX_ROWS, int((footer_top - rows_top) // LISTING_ROW_H)))
+        rows = self._sorted_rows()
+
+        if self._searching and not rows:
+            for i in range(min(max_visible, 7)):
+                yy = rows_top + i * LISTING_ROW_H
+                self._poly(x0 + 12, yy + 9, x0 + 98, yy + 17, 3, fill="#171c24", outline="")
+                self._poly(x0 + 124, yy + 9, x0 + 148, yy + 17, 3, fill="#171c24", outline="")
+                self._poly(x0 + 164, yy + 9, x0 + 236, yy + 17, 3, fill="#171c24", outline="")
+                self._poly(x0 + 266, yy + 9, x0 + 360, yy + 17, 3, fill="#171c24", outline="")
+        elif not rows:
+            if self._status:
+                text = self._status
+            elif self._result is not None or self._searching:
+                text = "Ничего не найдено" if ru else "No listings found"
+            else:
+                text = "Измените фильтры, чтобы загрузить лоты" if ru else "Adjust filters to load listings"
+            center_y = (rows_top + footer_top) / 2.0
+            self._text(x0 + Wc / 2.0, center_y, _fit(text, 56), FONT_FAMILY, 12, MUTED_FG, anchor="center")
+        else:
+            shown = min(len(rows), max_visible)
+            for index in range(shown):
+                row = rows[index]
+                yy = rows_top + index * LISTING_ROW_H
+                selected = self._selected_listing == index
+                if selected:
+                    self._poly(x0 + 8, yy + 1, x0 + Wc - 8, yy + LISTING_ROW_H - 2, 3, fill="#1b170f", outline="#5c4b2f", width=1.0)
+                    self._line(x0 + 8, yy + 2, x0 + 8, yy + LISTING_ROW_H - 3, C_GOLD_BRIGHT, 2.0)
+                elif index % 2 == 1:
+                    self._poly(x0 + 8, yy, x0 + Wc - 8, yy + LISTING_ROW_H - 2, 0, fill="#0f151c", outline="")
+                cy = yy + LISTING_ROW_H / 2.0 - 1.0
+                price_text = _fit(str(row.get("price") or "—"), 14)
+                icon = self._currency_photo(row.get("currency") or "")
+                if icon is not None:
+                    self.canvas.create_image(self._p(x0 + 12), self._p(cy), anchor="w", image=icon, tags=("ui",))
+                    price_x = x0 + 31.0
+                else:
+                    price_x = x0 + 12.0
+                self._text(price_x, cy, price_text, FONT_FAMILY, 11.5, FG_TEXT, anchor="w", weight="semibold")
+                ilvl = row.get("ilvl")
+                self._text(x0 + 124.0, cy, "—" if ilvl in (None, "") else str(ilvl), FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                when = _fit(format_indexed(row.get("indexed"), self._language), 13)
+                self._text(x0 + 164.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+                seller = _fit(str(row.get("seller") or "—"), 19)
+                self._text(x0 + 266.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                self._region(x0 + 8, yy, x0 + Wc - 8, yy + LISTING_ROW_H - 2, lambda i=index: self._select_listing(i))
+
+        self._line(x0 + 12, footer_top, x0 + Wc - 12, footer_top, C_SEP, 1.0)
+        if rows:
+            total = int(getattr(self._result, "total", 0) or 0) if self._result is not None else 0
+            total = max(total, len(rows))
+            shown_count = min(len(rows), max_visible)
+            if self._searching:
+                shown_text = (f"Показано {shown_count} из {total} · догружаю…" if ru else f"Shown {shown_count} of {total} · loading…")
+            else:
+                shown_text = (f"Показано {shown_count} из {total}" if ru else f"Shown {shown_count} of {total}")
+            self._text(x0 + 14.0, footer_top + LISTING_FOOTER_H / 2.0, _fit(shown_text, 34), FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+
+        btn_w = 108.0
+        bx1 = x0 + Wc - 14.0
+        bx0 = bx1 - btn_w
+        by1 = H - 9.0
+        by0 = by1 - 28.0
+        url = self._current_search_url()
+        disabled = not url
+        self._poly(bx0, by0, bx1, by1, 4, fill="#0c0f14" if disabled else C_DARK,
+                   outline=C_CARD_LINE if disabled else C_GOLD, width=1.1)
+        self._text((bx0 + bx1) / 2.0, (by0 + by1) / 2.0,
+                   "Открыть поиск" if ru else "Open search", FONT_FAMILY, 11.5,
+                   "#6b625a" if disabled else FG_TEXT, anchor="center")
+        if not disabled:
+            self._region(bx0, by0, bx1, by1, self._open_result_search)
+
+    def _draw_preview_column(self) -> None:
+        x0 = MODS_COL_W + LISTING_COL_W
+        Wp = PREVIEW_COL_W
+        top = PIPELINE_H
+        H = self._h_logical
+        ru = self._language == "ru"
+        self._text(x0 + 14, top + 14, "Предмет лота" if ru else "Listing item", FONT_FAMILY, 14, NAME_FG, weight="bold")
+        self._text(x0 + 14, top + 36, "Показывается без отдельного окна" if ru else "Shown inline", FONT_FAMILY, 10.5, "#8d8374")
+        self._line(x0 + 12, top + 62, x0 + Wp - 12, top + 62, C_SEP, 1.0)
+
+        rows = self._sorted_rows()
+        row = None
+        if rows:
+            idx = self._selected_listing
+            if idx is None or idx < 0 or idx >= len(rows):
+                idx = 0
+            row = rows[idx]
+
+        inner_x = x0 + 14.0
+        inner_w = Wp - 28.0
+        body_top = top + 76.0
+        body_bottom = H - 14.0
+
+        if row is None:
+            if self._searching:
+                text = "Превью появится после загрузки первой строки лотов." if ru else "Preview will appear after the first listing loads."
+            elif self._result is not None:
+                text = "Нет лотов для превью. Измените фильтры и повторите поиск." if ru else "No listings to preview. Adjust filters and search again."
+            else:
+                text = "Здесь появится предмет выбранного лота." if ru else "The selected listing item will appear here."
+            self._text(x0 + Wp / 2.0, (body_top + body_bottom) / 2.0, text, FONT_FAMILY, 11.5, MUTED_FG,
+                       anchor="center", width=inner_w)
+            return
+
+        preview = row.get("preview") if isinstance(row.get("preview"), dict) else {}
+        rarity = str(preview.get("rarity") or "rare").lower()
+        rarity_labels = {
+            "normal": ("Обычный", "Normal"),
+            "magic": ("Волшебный", "Magic"),
+            "rare": ("Редкий", "Rare"),
+            "unique": ("Уникальный", "Unique"),
+        }
+        rarity_pair = rarity_labels.get(rarity, ("Редкий", "Rare"))
+        y = body_top
+        self._text(inner_x, y, rarity_pair[0] if ru else rarity_pair[1], FONT_FAMILY, 10, "#c9a35a")
+        y += 16.0
+        name_value = str(preview.get("name") or preview.get("base") or row.get("price") or "Item")
+        name_color = _RARITY_COLORS.get(rarity, "#d6b470")
+        self._text(inner_x, y, _fit(name_value, 28), FONT_FAMILY, 14, name_color, weight="bold")
+        y += 21.0
+        base = str(preview.get("base") or "")
+        if base and base != preview.get("name"):
+            self._text(x0 + Wp - 14.0, y, _fit(base, 34), FONT_FAMILY, 11, MUTED_FG, anchor="ne")
+            y += 18.0
+
+        stats = preview.get("stats") if isinstance(preview.get("stats"), list) else []
+        stat_rows: list[tuple[str, str]] = []
+        for stat in stats:
+            if isinstance(stat, dict):
+                label = str(stat.get("label") or "").strip()
+                value = str(stat.get("value") or "").strip()
+            elif isinstance(stat, (list, tuple)) and len(stat) >= 2:
+                label, value = str(stat[0]).strip(), str(stat[1]).strip()
+            else:
+                continue
+            if label and value:
+                stat_rows.append((label, value))
+        sockets = preview.get("sockets") if isinstance(preview.get("sockets"), list) else []
+        socket_items = [socket for socket in sockets if isinstance(socket, dict)]
+        if stat_rows or socket_items:
+            y += 2.0
+            for label, value in stat_rows:
+                self._text(inner_x, y, _fit(label, 24), FONT_FAMILY, 11, MUTED_FG)
+                self._text(x0 + Wp - 14.0, y, _fit(value, 14), FONT_FAMILY, 11.5, "#f7e8c5",
+                           anchor="ne", weight="semibold")
+                y += 16.0
+            if socket_items:
+                self._text(inner_x, y, "Гнёзда" if ru else "Sockets", FONT_FAMILY, 11, MUTED_FG)
+                count = len(socket_items)
+                cy = y + 6.5
+                for idx, socket in enumerate(socket_items):
+                    cx = x0 + Wp - 19.0 - (count - 1 - idx) * 14.0
+                    filled = bool(socket.get("filled"))
+                    self.canvas.create_oval(
+                        self._p(cx - 4.5), self._p(cy - 4.5),
+                        self._p(cx + 4.5), self._p(cy + 4.5),
+                        fill=C_GOLD_BRIGHT if filled else C_DARK,
+                        outline=C_GOLD,
+                        width=max(1, self._p(1.2)),
+                        tags=("ui",),
+                    )
+                y += 16.0
+            y += 4.0
+            self._line(inner_x, y, x0 + Wp - 14.0, y, C_SEP, 1.0)
+            y += 6.0
+
+        mods = preview.get("mods") if isinstance(preview.get("mods"), list) else []
+        if mods:
+            explicit_color = "#8888ff" if rarity == "magic" else ("#ffffff" if rarity in ("rare", "unique") else BODY_FG)
+            color_map = {
+                "enchant": "#b4b4ff",
+                "implicit": "#a3a3a3",
+                "rune": "#a3a3a3",
+                "fractured": "#a29162",
+                "desecrated": "#c25d38",
+            }
+            available = body_bottom - y - 76.0
+            max_lines = max(2, min(10, int(available // 17.0)))
+            display_lines: list[tuple[str, str, bool]] = []
+            for mod in mods:
+                if not isinstance(mod, dict):
+                    continue
+                text = str(mod.get("text") or "").strip()
+                if not text:
+                    continue
+                kind = str(mod.get("type") or "explicit")
+                if kind == "status":
+                    color = "#c25d38" if "Оскверн" in text else MUTED_FG
+                else:
+                    color = color_map.get(kind, explicit_color)
+                parts = [part.strip() for part in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if part.strip()]
+                for part in parts:
+                    is_rune = kind == "rune"
+                    display_lines.append((_fit(part, 35 if is_rune else 38), color, is_rune))
+            lines = display_lines[:max_lines]
+            if len(display_lines) > max_lines and lines:
+                lines = lines[: max_lines - 1] + [("…", MUTED_FG, False)]
+            y += 4.0
+            for text, color, is_rune in lines:
+                if is_rune:
+                    cx = inner_x + 3.5
+                    cy = y + 6.5
+                    self.canvas.create_oval(
+                        self._p(cx - 3.0), self._p(cy - 3.0),
+                        self._p(cx + 3.0), self._p(cy + 3.0),
+                        fill=C_GOLD_BRIGHT,
+                        outline=C_GOLD,
+                        width=max(1, self._p(1.0)),
+                        tags=("ui",),
+                    )
+                    self._text(inner_x + 12.0, y, text, FONT_FAMILY, 11, color)
+                else:
+                    self._text(inner_x, y, text, FONT_FAMILY, 11, color)
+                y += 17.0
+            y += 4.0
+            self._line(inner_x, y, x0 + Wp - 14.0, y, C_SEP, 1.0)
+            y += 8.0
+        else:
+            self._text(inner_x, y, "Без модов" if ru else "No mods", FONT_FAMILY, 11, MUTED_FG)
+            y += 20.0
+            self._line(inner_x, y, x0 + Wp - 14.0, y, C_SEP, 1.0)
+            y += 8.0
+
+        price_text = str(preview.get("price") or row.get("price") or "—")
+        if y + 20.0 < body_bottom:
+            self._text(inner_x, y, _fit(price_text, 22), FONT_FAMILY, 16, "#f7e8c5", weight="semibold")
+            y += 21.0
+            seller = str(preview.get("seller") or row.get("seller") or "—")
+            when = format_indexed(preview.get("indexed") or row.get("indexed"), self._language)
+            self._text(inner_x, y, _fit(f"{seller} · {when}", 36), FONT_FAMILY, 10.5, MUTED_FG)
+            y += 15.0
+
+    def _copy_to_clipboard(self, text: str, label: str = "") -> None:
+        value = str(text or "").strip()
+        if not value:
+            return
+        try:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(value)
+            self.window.update_idletasks()
+        except Exception:
+            pass
+        self._toast_text = label or ("Скопировано" if self._language == "ru" else "Copied")
+        if self._toast_job is not None:
+            try:
+                self.window.after_cancel(self._toast_job)
+            except Exception:
+                pass
+        try:
+            self._toast_job = self.window.after(1800, self._clear_toast)
+        except Exception:
+            self._toast_job = None
+        self._render()
+
+    def _clear_toast(self) -> None:
+        self._toast_job = None
+        self._toast_text = ""
+        if not getattr(self, "_closed", False):
+            self._render()
+
+    def _fit_width(self, text: str, max_w: float, size: float = 15.5, weight: str = "bold") -> str:
+        value = str(text or "")
+        if self._text_width(value, size, weight) <= max_w:
+            return value
+        lo, hi = 0, len(value)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            candidate = (value[:mid].rstrip() + "…") if mid > 0 else "…"
+            if self._text_width(candidate, size, weight) <= max_w:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo <= 0:
+            return "…"
+        return value[:lo].rstrip() + "…"
+
     def _draw_header(self) -> None:
-        W = self._cw / self._scale
-        self._text(16, 15, _fit(self._title, 40), FONT_FAMILY, 15.5, NAME_FG, weight="bold")
-        subtitle = self._subtitle or self._subtitle_placeholder()
-        self._text(16, 43, _fit(subtitle, 52), FONT_FAMILY, 11.5, MUTED_FG)
-        cx, cy, r = W - 28, 27, 6.0
-        self._line(cx - r, cy - r, cx + r, cy + r, NAME_FG, 1.5)
-        self._line(cx - r, cy + r, cx + r, cy - r, NAME_FG, 1.5)
-        self._region(cx - 15, cy - 15, cx + 15, cy + 15, self.close)
-        self._line(14, HEADER_H - 4, W - 14, HEADER_H - 4, C_SEP, 1.0)
+        top = PIPELINE_H
+        raw = str(self._title or "").strip()
+        left_text, right_text = raw, ""
+        if " · " in raw:
+            left_text, right_text = raw.split(" · ", 1)
+        inner_w = MODS_COL_W - 32.0
+        if right_text:
+            left_w = self._text_width(left_text, 15.5, "bold")
+            right_w = self._text_width(right_text, 15.5, "bold")
+            if left_w + right_w + 18.0 > inner_w:
+                max_right = max(60.0, inner_w - 18.0 - min(left_w, inner_w * 0.45))
+                right_text = self._fit_width(right_text, max_right)
+                left_w = self._text_width(left_text, 15.5, "bold")
+                right_w = self._text_width(right_text, 15.5, "bold")
+                max_left = max(40.0, inner_w - 18.0 - right_w)
+                if left_w > max_left:
+                    left_text = self._fit_width(left_text, max_left)
+            self._text(16, top + 15, left_text, FONT_FAMILY, 15.5, NAME_FG, weight="bold")
+            self._text(MODS_COL_W - 16, top + 15, right_text, FONT_FAMILY, 15.5, NAME_FG, weight="bold", anchor="ne")
+        else:
+            self._text(16, top + 15, self._fit_width(left_text, inner_w), FONT_FAMILY, 15.5, NAME_FG, weight="bold")
+        self._line(14, top + HEADER_H - 4, MODS_COL_W - 14, top + HEADER_H - 4, C_SEP, 1.0)
 
     def _rarity_label(self) -> str:
         labels = {
@@ -1564,21 +2248,190 @@ class ModMenuWindow:
         self._render()
         self._schedule_auto_search()
 
+    def _close_rarity_popup(self) -> None:
+        popup = getattr(self, "_rarity_popup", None)
+        self._rarity_popup = None
+        self._rarity_popup_canvas = None
+        if popup is not None:
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+
+    def _open_rarity_menu(self) -> None:
+        if getattr(self, "_rarity_popup", None) is not None:
+            self._close_rarity_popup()
+            return
+        rect = getattr(self, "_rarity_rect", None) or (130.0, PIPELINE_H + HEADER_H + 20.0, 280.0, PIPELINE_H + HEADER_H + 48.0)
+        labels = (
+            ("normal", "Обычный" if self._language == "ru" else "Normal"),
+            ("magic", "Волшебный" if self._language == "ru" else "Magic"),
+            ("rare", "Редкий" if self._language == "ru" else "Rare"),
+            ("unique", "Уникальный" if self._language == "ru" else "Unique"),
+        )
+        current = self._meta.get("rarity") or "rare"
+        row_h = 27.0
+        pad = 5.0
+        width = max(150.0, float(rect[2]) - float(rect[0]))
+        height = pad * 2.0 + row_h * len(labels)
+        cw = self._p(width)
+        ch = self._p(height)
+        x = y = 0
+        try:
+            x = self.window.winfo_rootx() + self._p(rect[0])
+            y = self.window.winfo_rooty() + self._p(rect[3]) + self._p(2)
+            vx = self.window.winfo_vrootx()
+            vy = self.window.winfo_vrooty()
+            vw = self.window.winfo_vrootwidth() or self.window.winfo_screenwidth()
+            vh = self.window.winfo_vrootheight() or self.window.winfo_screenheight()
+            if y + ch > vy + vh - 8:
+                y = self.window.winfo_rooty() + self._p(rect[1]) - ch - self._p(2)
+            x = max(vx + 8, min(x, vx + vw - cw - 8))
+            y = max(vy + 8, min(y, vy + vh - ch - 8))
+        except Exception:
+            pass
+        try:
+            popup = self._tk.Toplevel(self.window)
+            popup.withdraw()
+            popup.overrideredirect(True)
+            popup.configure(bg=BG_KEY)
+            try:
+                popup.attributes("-topmost", True)
+            except Exception:
+                pass
+            try:
+                popup.attributes("-transparentcolor", BG_KEY)
+            except Exception:
+                pass
+            canvas = self._tk.Canvas(popup, width=cw, height=ch, bg=BG_KEY, highlightthickness=0, bd=0)
+            canvas.pack()
+        except Exception:
+            return
+
+        rows = []
+        for idx, (key, label) in enumerate(labels):
+            ry0 = pad + idx * row_h
+            rows.append((key, label, ry0, ry0 + row_h))
+        state = {"hover": None}
+
+        def poly(x0, y0, x1, y1, cut, fill="", outline="", border=1.0):
+            pts = (
+                (x0 + cut, y0), (x1 - cut, y0), (x1, y0 + cut), (x1, y1 - cut),
+                (x1 - cut, y1), (x0 + cut, y1), (x0, y1 - cut), (x0, y0 + cut),
+            )
+            flat = []
+            for px, py in pts:
+                flat.extend((self._p(px), self._p(py)))
+            canvas.create_polygon(
+                *flat, fill=fill, outline=outline,
+                width=max(1, self._p(border)) if outline else 0,
+            )
+
+        def redraw() -> None:
+            canvas.delete("all")
+            poly(0.5, 0.5, width - 0.5, height - 0.5, 6, fill=BG_PANEL, outline="#ab8650", border=1.4)
+            poly(4, 4, width - 4, height - 4, 4, fill="", outline="#54442a", border=1.0)
+            for idx, (key, label, ry0, ry1) in enumerate(rows):
+                active = key == current
+                hovered = idx == state["hover"]
+                rx0, rx1 = pad, width - pad
+                if active or hovered:
+                    poly(rx0, ry0 + 1, rx1, ry1 - 1, 3,
+                         fill="#1b170f" if active else "#11161d",
+                         outline="#6b5735", border=1.0)
+                color = C_GOLD_BRIGHT if active else (FG_TEXT if hovered else BODY_FG)
+                canvas.create_text(
+                    self._p(rx0 + 10), self._p((ry0 + ry1) / 2.0),
+                    text=label, anchor="w",
+                    font=self._font_spec(11.5, "semibold" if active else "normal"),
+                    fill=color,
+                )
+                if active:
+                    cx = rx1 - 13.0
+                    cy = (ry0 + ry1) / 2.0
+                    canvas.create_line(
+                        self._p(cx - 3.0), self._p(cy + 0.4),
+                        self._p(cx - 0.8), self._p(cy + 2.8),
+                        fill=C_GOLD_BRIGHT, width=max(1, self._p(1.6)),
+                    )
+                    canvas.create_line(
+                        self._p(cx - 0.8), self._p(cy + 2.8),
+                        self._p(cx + 3.2), self._p(cy - 2.6),
+                        fill=C_GOLD_BRIGHT, width=max(1, self._p(1.6)),
+                    )
+
+        def row_index(event):
+            try:
+                ly = event.y / self._scale
+            except Exception:
+                return None
+            idx = int((ly - pad) // row_h)
+            return idx if 0 <= idx < len(rows) else None
+
+        def on_motion(event) -> None:
+            idx = row_index(event)
+            if idx != state["hover"]:
+                state["hover"] = idx
+                redraw()
+
+        def on_leave(_event) -> None:
+            if state["hover"] is not None:
+                state["hover"] = None
+                redraw()
+
+        def on_click(event) -> None:
+            idx = row_index(event)
+            if idx is None:
+                return
+            key = rows[idx][0]
+            self._close_rarity_popup()
+            self._set_rarity(key)
+
+        canvas.bind("<Motion>", on_motion)
+        canvas.bind("<Leave>", on_leave)
+        canvas.bind("<ButtonPress-1>", on_click)
+        try:
+            popup.bind("<Escape>", lambda _e: self._close_rarity_popup())
+        except Exception:
+            pass
+        redraw()
+        try:
+            popup.geometry(f"{cw}x{ch}+{int(x)}+{int(y)}")
+            popup.deiconify()
+            popup.lift()
+        except Exception:
+            pass
+        self._rarity_popup = popup
+        self._rarity_popup_canvas = canvas
+
+    def _set_rarity(self, key: str) -> None:
+        self._close_rarity_popup()
+        if key not in ("normal", "magic", "rare", "unique"):
+            return
+        if self._meta.get("rarity") == key:
+            return
+        self._meta["rarity"] = key
+        self._render()
+        self._schedule_auto_search()
+
     def _toggle_corrupted(self) -> None:
         self._meta["corrupted"] = not bool(self._meta["corrupted"])
         self._render()
         self._schedule_auto_search()
 
     def _toggle_base(self) -> None:
-        self._meta["base"] = not bool(self._meta.get("base", True))
+        if getattr(self, "_is_tablet", False):
+            # Для плиток поиск всегда идёт по выбранной базе.
+            return
+        self._meta["base"] = not bool(self._meta.get("base", False))
         self._render()
         self._schedule_auto_search()
 
-    def _make_meta_entry(self, x: float, y: float, variable) -> None:
+    def _make_meta_entry(self, x: float, y: float, variable, size: float = 13.5) -> None:
         entry = self._tk.Entry(
             self.canvas,
             textvariable=variable,
-            font=self._font_spec(12.5, "semibold"),
+            font=self._font_spec(size, "semibold"),
             bg=C_DARK,
             fg=FG_TEXT,
             insertbackground=FG_TEXT,
@@ -1589,6 +2442,7 @@ class ModMenuWindow:
             highlightbackground=C_CARD_LINE,
             highlightcolor=C_GOLD_BRIGHT,
         )
+        entry.bind("<MouseWheel>", lambda _e, v=variable: self._wheel_adjust_variable(v, _e))
         self._entries.append(entry)
         self.canvas.create_window(
             self._p(x), self._p(y), anchor="nw", window=entry,
@@ -1596,76 +2450,66 @@ class ModMenuWindow:
         )
 
     def _draw_meta(self) -> None:
-        W = self._cw / self._scale
-        y0 = HEADER_H
-        label_y = y0 + 9
+        y0 = PIPELINE_H + HEADER_H
+        label_y = y0 + 8
         field_y = y0 + 20
         ru = self._language == "ru"
-        self._text(14, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 10, MUTED_FG)
-        self._make_meta_entry(14, field_y, self._level_var)
-        self._text(130, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 10, MUTED_FG)
+        # Подписи по центру своих полей, шрифт на 1 pt крупнее прежнего
+        self._text(66, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        self._make_meta_entry(14, field_y, self._level_var, size=13.5)
+
+        self._text(205, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
         rar_x, rar_w, rar_h = 130, 150, 28
+        self._rarity_rect = (rar_x, field_y, rar_x + rar_w, field_y + rar_h)
         self._poly(rar_x, field_y, rar_x + rar_w, field_y + rar_h, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.1)
-        self._text(rar_x + 8, field_y + rar_h / 2, self._rarity_label(), FONT_FAMILY, 12, FG_TEXT, anchor="w")
+        self._text(rar_x + rar_w / 2.0 - 5, field_y + rar_h / 2, self._rarity_label(), FONT_FAMILY, 13, FG_TEXT, anchor="center")
         self._text(rar_x + rar_w - 9, field_y + rar_h / 2, "▾", FONT_FAMILY, 11, MUTED_FG, anchor="e")
-        self._region(rar_x, field_y, rar_x + rar_w, field_y + rar_h, self._cycle_rarity)
-        self._text(292, label_y, "Осквернён" if ru else "Corrupted", FONT_FAMILY, 10, MUTED_FG)
+        self._region(rar_x, field_y, rar_x + rar_w, field_y + rar_h, self._open_rarity_menu)
+
+        self._text(344, label_y, "Осквернён" if ru else "Corrupted", FONT_FAMILY, 11, MUTED_FG, anchor="center")
         bx, by, bw, bh = 292, field_y, 104, 28
         on = bool(self._meta["corrupted"])
         self._poly(bx, by, bx + bw, by + bh, 3, fill="#33260f" if on else C_DARK,
                    outline=C_GOLD_BRIGHT if on else C_CARD_LINE, width=1.1)
-        tx, ty = bx + 8, by + 7
+        label_text = ("Да" if on else "Нет") if ru else ("Yes" if on else "No")
+        text_w = self._text_width(label_text, 12)
+        start_x = bx + (bw - (24.0 + 6.0 + text_w)) / 2.0
+        tx, ty = start_x, by + 7
         self._poly(tx, ty, tx + 24, ty + 14, 6, fill="#3a2d17" if on else "#0b0f14",
                    outline=C_GOLD if on else "#4a3f28", width=1.0)
         kx = tx + (12 if on else 2)
         self._poly(kx, ty + 2, kx + 8, ty + 12, 3, fill=C_GOLD_BRIGHT if on else "#8d8374", outline="")
-        self._text(bx + 40, by + bh / 2, ("Да" if on else "Нет") if ru else ("Yes" if on else "No"),
-                   FONT_FAMILY, 11, BODY_FG, anchor="w")
+        self._text(start_x + 30.0, by + bh / 2, label_text, FONT_FAMILY, 12, BODY_FG, anchor="w")
         self._region(bx, by, bx + bw, by + bh, self._toggle_corrupted)
-        self._text(398, label_y, "База" if ru else "Base", FONT_FAMILY, 10, MUTED_FG)
-        gx, gy, gw, gh = 398, field_y, 88, 28
-        use_base = bool(self._meta.get("base", True))
-        self._poly(gx, gy, gx + gw, gy + gh, 3, fill="#33260f" if use_base else C_DARK,
-                   outline=C_GOLD_BRIGHT if use_base else C_CARD_LINE, width=1.1)
-        tx, ty = gx + 8, gy + 7
-        self._poly(tx, ty, tx + 20, ty + 14, 6, fill="#3a2d17" if use_base else "#0b0f14",
-                   outline=C_GOLD if use_base else "#4a3f28", width=1.0)
-        kx = tx + (9 if use_base else 2)
-        self._poly(kx, ty + 2, kx + 7, ty + 12, 3, fill=C_GOLD_BRIGHT if use_base else "#8d8374", outline="")
-        self._text(gx + 34, gy + gh / 2, ("Да" if use_base else "Нет") if ru else ("Yes" if use_base else "No"),
-                   FONT_FAMILY, 11, BODY_FG, anchor="w")
-        self._region(gx, gy, gx + gw, gy + gh, self._toggle_base)
+
+        # Для плиток поиск всегда идёт по выбранной базе — переключатель «База» скрыт.
+        if not getattr(self, "_is_tablet", False):
+            self._text(442, label_y, "База" if ru else "Base", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+            gx, gy, gw, gh = 398, field_y, 88, 28
+            use_base = bool(self._meta.get("base", False))
+            self._poly(gx, gy, gx + gw, gy + gh, 3, fill="#33260f" if use_base else C_DARK,
+                       outline=C_GOLD_BRIGHT if use_base else C_CARD_LINE, width=1.1)
+            label_text = ("Да" if use_base else "Нет") if ru else ("Yes" if use_base else "No")
+            text_w = self._text_width(label_text, 12)
+            start_x = gx + (gw - (24.0 + 6.0 + text_w)) / 2.0
+            tx, ty = start_x, gy + 7
+            self._poly(tx, ty, tx + 24, ty + 14, 6, fill="#3a2d17" if use_base else "#0b0f14",
+                       outline=C_GOLD if use_base else "#4a3f28", width=1.0)
+            kx = tx + (12 if use_base else 2)
+            self._poly(kx, ty + 2, kx + 8, ty + 12, 3, fill=C_GOLD_BRIGHT if use_base else "#8d8374", outline="")
+            self._text(start_x + 30.0, gy + gh / 2, label_text, FONT_FAMILY, 12, BODY_FG, anchor="w")
+            self._region(gx, gy, gx + gw, gy + gh, self._toggle_base)
         hy = y0 + META_H
         if self._has_weapon:
             hy = self._draw_weapon_row(hy, ru)
         self._text(42, hy + 12, "Модификатор" if ru else "Modifier", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
-        any_selected = any(option.matched and option.selected for option in self._options)
-        cbx0, cby0, cbx1, cby1 = 156, hy + 3, 234, hy + 21
-        self._poly(
-            cbx0, cby0, cbx1, cby1, 3,
-            fill=C_DARK if any_selected else "#0c0f14",
-            outline=C_CARD_LINE if any_selected else "#272219",
-            width=1.0,
-        )
-        self._text(
-            (cbx0 + cbx1) / 2.0,
-            (cby0 + cby1) / 2.0,
-            "Снять" if ru else "Clear",
-            FONT_FAMILY,
-            10,
-            BODY_FG if any_selected else "#6b625a",
-            anchor="center",
-        )
-        if any_selected:
-            self._region(cbx0, cby0, cbx1, cby1, self._clear_all_mods)
         self._text(352, hy + 12, "от" if ru else "from", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
         self._text(408, hy + 12, "до" if ru else "to", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
         self._text(460, hy + 12, "Раскол" if ru else "Fractured", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-        self._line(12, hy + TABLE_HEAD_H - 1, W - 12, hy + TABLE_HEAD_H - 1, C_SEP, 1.0)
+        self._line(12, hy + TABLE_HEAD_H - 1, MODS_COL_W - 12, hy + TABLE_HEAD_H - 1, C_SEP, 1.0)
 
     def _draw_weapon_row(self, top: float, ru: bool) -> float:
-        W = self._cw / self._scale
-        self._line(14, top + 1, W - 14, top + 1, C_SEP, 1.0)
+        self._line(14, top + 1, MODS_COL_W - 14, top + 1, C_SEP, 1.0)
         labels = {
             "dps": ("ДПС", "DPS"),
             "pdps": ("Физ. ДПС", "Phys DPS"),
@@ -1676,21 +2520,20 @@ class ModMenuWindow:
                 continue
             label = labels[key][0] if ru else labels[key][1]
             self._text(x, top + 8, label, FONT_FAMILY, 10, MUTED_FG)
-            self._make_meta_entry(x, top + 19, self._dps_vars[key])
+            self._make_meta_entry(x, top + 19, self._dps_vars[key], size=12.5)
         return top + DPS_ROW_H
 
     def _subtitle_placeholder(self) -> str:
         return "Прайс-чек модов" if self._language == "ru" else "Mod price check"
 
     def _draw_rows(self) -> None:
-        W = self._cw / self._scale
         rows_top = self._rows_top
         area_h = self._rows_area_h
         scroll = min(self._scroll, self._scroll_max)
 
         if not self._options:
             self._text(
-                W / 2, rows_top + area_h / 2,
+                MODS_COL_W / 2, rows_top + area_h / 2,
                 ("Модов не найдено" if self._language == "ru" else "No mods found"),
                 FONT_FAMILY, 13, MUTED_FG, anchor="center",
             )
@@ -1722,9 +2565,8 @@ class ModMenuWindow:
         }
 
     def _draw_row(self, y0, y1, option: ModOption, index: int) -> None:
-        W = self._cw / self._scale
         x0 = 12
-        x1 = W - 12
+        x1 = MODS_COL_W - 12
         h = y1 - y0
         if h < 6:
             return
@@ -1735,14 +2577,13 @@ class ModMenuWindow:
             self._poly(x0, y0, x1, y1, 0, fill="#0f1319", outline="", width=0)
         self._line(x0, y1, x1, y1, "#272219", 1.0)
 
-        text_x = 42
+        text_x = PROP_TEXT_X
         stat_top = y0 + ROW_PY
         option_min_vars = self._min_vars[index] if index < len(self._min_vars) else []
         option_max_vars = self._max_vars[index] if index < len(self._max_vars) else []
         first_center_y = stat_top + ROW_LINE_HEIGHT / 2.0
         multi_stat = len(option.stats) > 1
         for stat_index, stat in enumerate(option.stats):
-            lines = self._stat_lines(stat)
             block_h = self._stat_block_height(stat)
             stat_checked = bool(ready and stat.matched and stat.selected)
             stat_clickable = bool(matched and stat.matched)
@@ -1753,21 +2594,35 @@ class ModMenuWindow:
                 stat_checked,
                 stat_clickable,
             )
-            for line_index, line in enumerate(lines):
-                self._text(
-                    text_x,
-                    stat_top + line_index * ROW_LINE_HEIGHT,
-                    line,
-                    FONT_FAMILY,
-                    12.5,
-                    FG_TEXT if stat.matched else "#8b8578",
-                    anchor="nw",
-                )
+            full_text = str(stat.text or "—")
+            full_w = self._text_width(full_text, 12.5)
+            max_offset = max(0.0, full_w - PROP_VIEW_W)
+            offset = max(0.0, min(max_offset, float(self._hscroll.get(id(stat), 0.0))))
+            if max_offset > 0.0:
+                self._hscroll[id(stat)] = offset
+                shown = self._visible_slice(full_text, offset, PROP_VIEW_W, 12.5)
+            else:
+                shown = full_text
+            self._text(
+                text_x,
+                stat_top + 2.0,
+                shown,
+                FONT_FAMILY,
+                12.5,
+                FG_TEXT if stat.matched else "#8b8578",
+                anchor="nw",
+            )
+
             center_y = stat_top + ROW_LINE_HEIGHT / 2.0
+            min_var = option_min_vars[stat_index] if stat_index < len(option_min_vars) else None
+            max_var = option_max_vars[stat_index] if stat_index < len(option_max_vars) else None
+            allow_negative = _stat_allows_negative(stat)
             if stat_index < len(option_min_vars):
-                self._make_entry(328, center_y, option_min_vars[stat_index], stat.matched)
+                self._make_entry(328, center_y, option_min_vars[stat_index], stat.matched, allow_negative=allow_negative)
             if stat_index < len(option_max_vars):
-                self._make_entry(384, center_y, option_max_vars[stat_index], stat.matched)
+                self._make_entry(384, center_y, option_max_vars[stat_index], stat.matched, allow_negative=allow_negative)
+            if PROP_RANGE_BARS_ENABLED and stat.matched and stat.value is not None:
+                self._draw_range_bar(stat, min_var, max_var, stat_top)
             if stat_clickable:
                 if multi_stat:
                     self._region(
@@ -1788,12 +2643,129 @@ class ModMenuWindow:
         fx0, fx1 = 438, 478
         fy0, fy1 = first_center_y - 11, first_center_y + 11
         on = bool(getattr(option, "fractured", False)) and matched
-        self._poly(fx0, fy0, fx1, fy1, 3, fill="#33260f" if on else C_DARK,
-                   outline=C_GOLD_BRIGHT if on else C_CARD_LINE, width=1.1)
-        self._text((fx0 + fx1) / 2, first_center_y, "◆", FONT_FAMILY, 13,
-                   C_GOLD_BRIGHT if on else "#8d8374", anchor="center")
+        _draw_checkbox(self, (fx0 + fx1) / 2, first_center_y, on, matched)
         if matched:
             self._region(fx0, fy0, fx1, fy1, lambda i=index: self._toggle_fractured(i))
+
+    def _draw_range_bar(self, stat: ModStat, min_var, max_var, stat_top: float) -> None:
+        if not PROP_RANGE_BARS_ENABLED:
+            return
+        domain = _stat_bar_domain(stat)
+        if domain is None or not stat.matched:
+            return
+        low, high, step, digits = domain
+        x0, x1 = PROP_TEXT_X, PROP_TEXT_RIGHT
+        y0 = stat_top + ROW_LINE_HEIGHT + PROP_RANGE_GAP
+        y1 = y0 + PROP_RANGE_H
+        yc = (y0 + y1) / 2.0
+
+        def var_text(variable) -> str:
+            if variable is None:
+                return ""
+            try:
+                return str(variable.get() or "").strip()
+            except Exception:
+                return ""
+
+        min_text = var_text(min_var)
+        max_text = var_text(max_var)
+        min_value = parse_number(min_text)
+        max_value = parse_number(max_text)
+        left_value = low if min_value is None else min_value
+        right_value = high if max_value is None else max_value
+        left_value = max(low, min(high, left_value))
+        right_value = max(low, min(high, right_value))
+        if left_value > right_value:
+            left_value = right_value
+        span = high - low if high > low else 1.0
+        left_x = x0 + (left_value - low) / span * (x1 - x0)
+        right_x = x0 + (right_value - low) / span * (x1 - x0)
+
+        # Дорожка в стиле окна: тёмная подложка со скошенными углами и золотой обводкой
+        self._poly(x0, y0, x1, y1, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.0)
+        inset = 2.0
+        fx0 = max(x0 + inset, left_x - 1.0)
+        fx1 = min(x1 - inset, right_x + 1.0)
+        if fx1 - fx0 >= 2.0:
+            self._poly(fx0, y0 + inset, fx1, y1 - inset, 2, fill=C_RANGE_FILL, outline="", width=0)
+
+        # Подписи текущих границ внутри бара (слева и справа)
+        if min_text:
+            color = C_RANGE_HANDLE_EDGE if left_x <= x0 + 10.0 else FG_TEXT
+            self._text(x0 + 9.0, yc, min_text, FONT_FAMILY, 10.5, color, anchor="w")
+        if max_text:
+            color = C_RANGE_HANDLE_EDGE if right_x >= x1 - 10.0 else FG_TEXT
+            self._text(x1 - 9.0, yc, max_text, FONT_FAMILY, 10.5, color, anchor="e")
+
+        # Ручки-риски по краям выбранного диапазона
+        for handle_x in (left_x, right_x):
+            self._line(handle_x, y0 - 2.0, handle_x, y1 + 2.0, C_RANGE_HANDLE_EDGE, 4.5)
+            self._line(handle_x, y0 - 2.0, handle_x, y1 + 2.0, C_RANGE_HANDLE, 2.5)
+
+        self._range_bars.append({
+            "stat": stat,
+            "min_var": min_var,
+            "max_var": max_var,
+            "rect": (x0, y0, x1, y1),
+            "track_x0": x0,
+            "track_x1": x1,
+            "left_x": left_x,
+            "right_x": right_x,
+            "low": low,
+            "high": high,
+            "step": step,
+            "digits": digits,
+        })
+
+    def _range_bar_at(self, lx: float, ly: float):
+        if not PROP_RANGE_BARS_ENABLED:
+            return None
+        pad_x = 5.0
+        pad_y = 5.0
+        for bar in reversed(getattr(self, "_range_bars", None) or []):
+            x0, y0, x1, y1 = bar["rect"]
+            if x0 - pad_x <= lx <= x1 + pad_x and y0 - pad_y <= ly <= y1 + pad_y:
+                return bar
+        return None
+
+    def _range_apply_lx(self, lx: float) -> None:
+        drag = getattr(self, "_range_drag", None)
+        if drag is None:
+            return
+        x0, x1 = float(drag["track_x0"]), float(drag["track_x1"])
+        lx = lx - float(drag.get("grab_dx", 0.0))
+        ratio = (lx - x0) / (x1 - x0) if x1 > x0 else 0.0
+        low, high = float(drag["low"]), float(drag["high"])
+        step, digits = float(drag["step"]), int(drag["digits"])
+        value = _bar_value_at(ratio, low, high, step)
+        which = drag.get("which", "min")
+        if which == "min":
+            other = None
+            if drag.get("max_var") is not None:
+                other = parse_number(drag["max_var"].get())
+            upper = high if other is None else other
+            if value > upper:
+                value = upper
+        else:
+            other = None
+            if drag.get("min_var") is not None:
+                other = parse_number(drag["min_var"].get())
+            lower = low if other is None else other
+            if value < lower:
+                value = lower
+        target = drag.get("min_var") if which == "min" else drag.get("max_var")
+        if target is not None:
+            at_extreme = value <= low + 1e-9 if which == "min" else value >= high - 1e-9
+            text = "" if at_extreme else _format_bar_value(value, digits)
+            target.set(text)
+        self._render()
+
+    def _hbar_at(self, lx: float, ly: float):
+        for entry in reversed(self._hbars):
+            x0, y0, x1, y1 = entry["rect"]
+            if x0 <= lx <= x1 and y0 <= ly <= y1:
+                return entry
+        return None
 
     def _clear_all_mods(self) -> None:
         changed = False
@@ -1819,7 +2791,30 @@ class ModMenuWindow:
         self._render()
         self._schedule_auto_search()
 
-    def _make_entry(self, x: float, center_y: float, variable, enabled: bool) -> None:
+    def _wheel_adjust_variable(self, variable, event, allow_negative: bool = False) -> str:
+        """Меняет числовое значение поля колесиком мыши (вверх — +шаг, вниз — −шаг)."""
+        delta = int(getattr(event, "delta", 0) or 0)
+        if not delta:
+            num = int(getattr(event, "num", 0) or 0)
+            delta = 120 if num == 4 else (-120 if num == 5 else 0)
+        if not delta:
+            return "break"
+        raw = str(variable.get() or "").strip().replace(",", ".")
+        try:
+            current = float(raw) if raw else 0.0
+        except (TypeError, ValueError):
+            current = 0.0
+        step = 0.1 if ("." in raw or abs(current - round(current)) > 1e-9) else 1.0
+        value = current + (step if delta > 0 else -step)
+        if value < 0 and not allow_negative:
+            value = 0.0
+        if abs(value - round(value)) < 1e-9:
+            variable.set(str(int(round(value))))
+        else:
+            variable.set(f"{value:.1f}".rstrip("0").rstrip("."))
+        return "break"
+
+    def _make_entry(self, x: float, center_y: float, variable, enabled: bool, allow_negative: bool = False) -> None:
         entry = self._tk.Entry(
             self.canvas,
             textvariable=variable,
@@ -1838,6 +2833,11 @@ class ModMenuWindow:
         )
         if not enabled:
             entry.configure(state="disabled")
+        else:
+            entry.bind(
+                "<MouseWheel>",
+                lambda _e, v=variable, neg=allow_negative: self._wheel_adjust_variable(v, _e, allow_negative=neg),
+            )
         self._entries.append(entry)
         self.canvas.create_window(
             self._p(x),
@@ -1890,10 +2890,10 @@ class ModMenuWindow:
         self._schedule_auto_search()
 
     def _current_search_url(self) -> str:
-        if self._search_in_flight:
-            return ""
         result = self._result
         if result is None:
+            return ""
+        if self._search_in_flight and not bool(getattr(result, "partial", False)):
             return ""
         return str(getattr(result, "search_url", "") or "")
 
@@ -1904,9 +2904,9 @@ class ModMenuWindow:
 
     def _result_lines(self) -> tuple[str, str]:
         result = self._result
-        if self._search_in_flight:
-            return "", ""
         if result is None:
+            return "", ""
+        if self._search_in_flight and not bool(getattr(result, "partial", False)):
             return "", ""
         if self._info_text_fn is not None:
             info_line = self._info_text_fn(result) or ""
@@ -1954,7 +2954,8 @@ class ModMenuWindow:
             "level": level,
             "rarity": self._meta.get("rarity") or "rare",
             "corrupted": bool(self._meta.get("corrupted")),
-            "base": bool(self._meta.get("base", True)),
+            "base": True if getattr(self, "_is_tablet", False) else bool(self._meta.get("base", False)),
+            "tablet": bool(getattr(self, "_is_tablet", False)),
         }
         dps_vars = getattr(self, "_dps_vars", None) or {}
         equipment: dict[str, dict] = {}
@@ -2014,11 +3015,13 @@ class ModMenuWindow:
             self._render()
 
     def _apply_result(self, result) -> None:
+        partial = bool(getattr(result, "partial", False))
         self._result = result
-        self._search_in_flight = False
+        if not partial:
+            self._search_in_flight = False
         rows = list(getattr(result, "listings", []) or [])
         status = ""
-        if not rows:
+        if not rows and not partial:
             error_text = self._error_text(result)
             if error_text not in ("Цена не найдена", "Price not found"):
                 status = error_text
@@ -2026,10 +3029,10 @@ class ModMenuWindow:
         self._sync_listing(
             rows=rows,
             status=status,
-            searching=False,
+            searching=partial,
             info_line=info_line,
         )
-        if getattr(self, "_auto_pending", False):
+        if not partial and getattr(self, "_auto_pending", False):
             self._auto_pending = False
             self._schedule_auto_search(AUTO_SEARCH_RETRY_MS)
 
@@ -2052,30 +3055,16 @@ class ModMenuWindow:
     ) -> None:
         if self._closed:
             return
-        if self._listing is None or not self._listing.is_open():
-            self._listing_offset = None
-            try:
-                self._listing = ListingWindow(
-                    self._parent,
-                    language=self._language,
-                    on_close=self._listing_closed,
-                    on_move=self._listing_moved,
-                    on_open_search=self._open_result_search,
-                    on_search=self._start_search,
-                )
-            except Exception:
-                self._listing = None
-                return
+        self._rows = [row for row in (rows or []) if isinstance(row, dict)]
+        self._status = str(status or "")
+        self._searching = bool(searching)
+        self._info_line = str(info_line or "")
+        if not self._rows:
+            self._selected_listing = None
+        elif self._selected_listing is None or self._selected_listing >= len(self._rows):
+            self._selected_listing = 0
         try:
-            self._listing.update_content(
-                rows=rows,
-                status=status,
-                searching=searching,
-                search_url=self._current_search_url(),
-                info_line=info_line,
-            )
-            self._place_listing()
-            self._listing.show()
+            self._render()
         except Exception:
             pass
 
@@ -2154,6 +3143,13 @@ class ModMenuWindow:
     def _contains_screen_point(self, x: int, y: int) -> bool:
         if _point_in_window(self.window, x, y):
             return True
+        popup = getattr(self, "_rarity_popup", None)
+        if popup is not None:
+            try:
+                if popup.winfo_exists() and _point_in_window(popup, x, y):
+                    return True
+            except Exception:
+                pass
         listing = self._listing
         if listing is not None and listing.is_open():
             if listing.contains_screen_point(x, y):
@@ -2175,18 +3171,25 @@ class ModMenuWindow:
 
     def _place(self) -> None:
         try:
-            from pricelens.overlay import compute_cursor_position
-            from pricelens.screen import cursor_pos, monitor_rect_for_point
-
-            cursor = self._cursor or cursor_pos()
-            screen = monitor_rect_for_point(cursor[0], cursor[1])
-            size = (self._cw, self._ch)
+            # Используем координаты Tk (они совпадают с системой координат geometry)
+            # и виртуальный экран, чтобы окно гарантированно помещалось на мониторе.
             try:
-                x, y = compute_cursor_position(cursor, size, screen, (18, 20))
+                pointer_x = self.window.winfo_pointerx()
+                pointer_y = self.window.winfo_pointery()
             except Exception:
-                x = screen[0] + max(0, (screen[2] - self._cw) // 2)
-                y = screen[1] + max(0, (screen[3] - self._ch) // 2)
-            self.window.geometry(f"{self._cw}x{self._ch}+{x}+{y}")
+                pointer_x, pointer_y = 0, 0
+            vx = self.window.winfo_vrootx()
+            vy = self.window.winfo_vrooty()
+            vw = self.window.winfo_vrootwidth() or self.window.winfo_screenwidth()
+            vh = self.window.winfo_vrootheight() or self.window.winfo_screenheight()
+            margin = 12
+            x = pointer_x + 24
+            if x + self._cw > vx + vw - margin:
+                x = pointer_x - self._cw - 24
+            x = max(vx + margin, min(x, vx + vw - self._cw - margin))
+            y = pointer_y - int(self._ch * 0.35)
+            y = max(vy + margin, min(y, vy + vh - self._ch - margin))
+            self.window.geometry(f"{self._cw}x{self._ch}+{int(x)}+{int(y)}")
         except Exception:
             try:
                 self.window.geometry(f"{self._cw}x{self._ch}+100+100")
@@ -2200,6 +3203,54 @@ class ModMenuWindow:
             pass
         lx = event.x / self._scale
         ly = event.y / self._scale
+        if getattr(self, "_rarity_popup", None) is not None:
+            rect = getattr(self, "_rarity_rect", None)
+            inside_rarity = rect is not None and rect[0] <= lx <= rect[2] and rect[1] <= ly <= rect[3]
+            if not inside_rarity:
+                self._close_rarity_popup()
+        range_bar = self._range_bar_at(lx, ly)
+        if range_bar is not None:
+            left_x = float(range_bar["left_x"])
+            right_x = float(range_bar["right_x"])
+            if abs(lx - left_x) <= abs(lx - right_x):
+                which, handle_x = "min", left_x
+            else:
+                which, handle_x = "max", right_x
+            drag = dict(range_bar)
+            drag["which"] = which
+            if abs(lx - handle_x) <= PROP_RANGE_HANDLE_HIT:
+                drag["grab_dx"] = lx - handle_x
+            else:
+                drag["grab_dx"] = 0.0
+            self._range_drag = drag
+            self._range_apply_lx(lx)
+            return
+        hbar = self._hbar_at(lx, ly)
+        if hbar is not None:
+            max_offset = float(hbar.get("max_offset", 0.0))
+            if max_offset > 0.0:
+                track_x0 = float(hbar["track_x0"])
+                track_w = float(hbar["track_w"])
+                thumb_w = float(hbar["thumb_w"])
+                offset = float(hbar["offset"])
+                thumb_x0 = track_x0 + (track_w - thumb_w) * (offset / max_offset)
+                if thumb_x0 - 2.0 <= lx <= thumb_x0 + thumb_w + 2.0:
+                    start_offset = offset
+                else:
+                    span = max(1.0, track_w - thumb_w)
+                    ratio = max(0.0, min(1.0, (lx - track_x0 - thumb_w / 2.0) / span))
+                    start_offset = ratio * max_offset
+                    self._hscroll[hbar["stat_id"]] = start_offset
+                    self._render()
+                self._hbar_drag = {
+                    "stat_id": hbar["stat_id"],
+                    "start_x": lx,
+                    "start_offset": start_offset,
+                    "track_w": track_w,
+                    "thumb_w": thumb_w,
+                    "max_offset": max_offset,
+                }
+            return
         hit = None
         for x0, y0, x1, y1, callback in reversed(self._regions):
             if x0 <= lx <= x1 and y0 <= ly <= y1:
@@ -2208,13 +3259,32 @@ class ModMenuWindow:
         if hit is not None:
             hit()
             return
-        if event.y < self._p(HEADER_H + 6):
+        if ly < PIPELINE_H + HEADER_H + 6:
             try:
                 self._drag = (event.x_root - self.window.winfo_rootx(), event.y_root - self.window.winfo_rooty())
             except Exception:
                 self._drag = None
 
     def _on_drag(self, event) -> None:
+        if getattr(self, "_range_drag", None) is not None:
+            try:
+                lx = event.x / self._scale
+            except Exception:
+                return
+            self._range_apply_lx(lx)
+            return
+        hdrag = getattr(self, "_hbar_drag", None)
+        if hdrag is not None:
+            try:
+                lx = event.x / self._scale
+            except Exception:
+                return
+            span = max(1.0, float(hdrag["track_w"]) - float(hdrag["thumb_w"]))
+            delta = (lx - float(hdrag["start_x"])) / span * float(hdrag["max_offset"])
+            new_offset = float(hdrag["start_offset"]) + delta
+            self._hscroll[hdrag["stat_id"]] = max(0.0, min(float(hdrag["max_offset"]), new_offset))
+            self._render()
+            return
         if self._drag is None:
             return
         dx, dy = self._drag
@@ -2234,24 +3304,65 @@ class ModMenuWindow:
                 pass
 
     def _on_release(self, event) -> None:
+        self._hbar_drag = None
+        self._range_drag = None
         self._drag = None
 
     def _on_motion(self, event) -> None:
         lx = event.x / self._scale
         ly = event.y / self._scale
-        over = False
-        for x0, y0, x1, y1, _callback in self._regions:
-            if x0 <= lx <= x1 and y0 <= ly <= y1:
-                over = True
-                break
-        if over != self._hover_region:
+        range_bar = self._range_bar_at(lx, ly)
+        if range_bar is not None:
+            if self._cursor_name != "sb_h_double_arrow":
+                self._cursor_name = "sb_h_double_arrow"
+                self._hover_region = True
+                try:
+                    self.canvas.configure(cursor="sb_h_double_arrow")
+                except Exception:
+                    pass
+            return
+        hbar = self._hbar_at(lx, ly)
+        if hbar is not None and float(hbar.get("max_offset", 0.0)) > 0.0:
+            cursor_name = "sb_h_double_arrow"
+            over = True
+        else:
+            over = False
+            for x0, y0, x1, y1, _callback in self._regions:
+                if x0 <= lx <= x1 and y0 <= ly <= y1:
+                    over = True
+                    break
+            cursor_name = "hand2" if over else ""
+        if cursor_name != getattr(self, "_cursor_name", "") or over != self._hover_region:
+            self._cursor_name = cursor_name
             self._hover_region = over
             try:
-                self.canvas.configure(cursor="hand2" if over else "")
+                self.canvas.configure(cursor=cursor_name)
             except Exception:
                 pass
 
     def _on_wheel(self, event) -> str:
+        try:
+            lx = event.x / self._scale
+            ly = event.y / self._scale
+        except Exception:
+            lx, ly = 0.0, 0.0
+        try:
+            state_bits = int(getattr(event, "state", 0) or 0)
+        except Exception:
+            state_bits = 0
+        if state_bits & 0x0001:
+            hbar = self._hbar_at(lx, ly)
+            if hbar is not None and float(hbar.get("max_offset", 0.0)) > 0.0:
+                delta = int(getattr(event, "delta", 0) or 0)
+                if not delta:
+                    delta = int(getattr(event, "num", 0) or 0) * 3
+                amount = 30.0 * (1 if delta < 0 else -1)
+                current = float(self._hscroll.get(hbar["stat_id"], 0.0))
+                self._hscroll[hbar["stat_id"]] = max(0.0, min(float(hbar["max_offset"]), current + amount))
+                self._render()
+                return "break"
+        if lx > MODS_COL_W:
+            return "break"
         if self._scroll_max <= 0:
             return "break"
         delta = int(getattr(event, "delta", 0) or 0)
@@ -2291,6 +3402,13 @@ class ModMenuWindow:
         self._closed = True
         self._cancel_auto_search()
         self._destroy_entries()
+        self._close_rarity_popup()
+        if getattr(self, "_toast_job", None) is not None:
+            try:
+                self.window.after_cancel(self._toast_job)
+            except Exception:
+                pass
+            self._toast_job = None
         if self._poll_job is not None:
             try:
                 self.window.after_cancel(self._poll_job)

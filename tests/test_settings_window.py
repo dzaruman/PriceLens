@@ -4,6 +4,7 @@ from pricelens.settings_window import (
     GAME_LANGUAGE_OPTIONS,
     PANEL_H,
     PANEL_W,
+    REFRESH_INTERVAL_OPTIONS,
     TABS,
     format_fetched_at,
     interval_text,
@@ -117,3 +118,22 @@ def test_update_button_action_offer_install_when_update_available():
             "update_busy": True,
         }
     ) == ("Обновление…", "busy")
+    assert update_button_action(
+        {
+            "updates_enabled": False,
+            "update_available": True,
+            "latest_version": "0.1.46",
+            "update_status": "",
+            "update_busy": False,
+        }
+    ) == ("Проверка обновлений выключена", "disabled")
+
+
+def test_refresh_interval_options_cover_default_and_manual():
+    values = [value for value, _label, _width in REFRESH_INTERVAL_OPTIONS]
+    assert 0 in values
+    assert 10 in values
+    assert values == sorted(values)
+    assert len(set(values)) == len(values)
+    total = sum(width for _v, _l, width in REFRESH_INTERVAL_OPTIONS) + 4 * (len(REFRESH_INTERVAL_OPTIONS) - 1)
+    assert total <= (583 - 175)

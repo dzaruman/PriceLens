@@ -1,9 +1,236 @@
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass
 
 from pricelens.item_text import Item
+
+# Псевдо-стат trade2 «# осталось использований (плитки)» / «# uses remaining (Tablets)»:
+# в тексте игры это неявное свойство плитки «Осталось зарядов - 10».
+TABLET_USES_STAT_ID = "pseudo.pseudo_number_of_uses_remaining"
+
+# Класс предмета из текста игры -> id категории в фильтре type_filters.filters.category trade2.
+_CATEGORY_BY_CLASS = {
+    # Русские названия классов предметов
+    "перчатки": "armour.gloves",
+    "перчатка": "armour.gloves",
+    "шлемы": "armour.helmet",
+    "шлем": "armour.helmet",
+    "нательные доспехи": "armour.chest",
+    "нательная броня": "armour.chest",
+    "сапоги": "armour.boots",
+    "сапог": "armour.boots",
+    "колчаны": "armour.quiver",
+    "колчан": "armour.quiver",
+    "щиты": "armour.shield",
+    "щит": "armour.shield",
+    "башенные щиты": "armour.towershield",
+    "таржи": "armour.targe",
+    "крестовые щиты": "armour.crestshield",
+    "баклеры": "armour.buckler",
+    "фокусы": "armour.focus",
+    "фокус": "armour.focus",
+    "кольца": "accessory.ring",
+    "кольцо": "accessory.ring",
+    "амулеты": "accessory.amulet",
+    "амулет": "accessory.amulet",
+    "пояса": "accessory.belt",
+    "пояс": "accessory.belt",
+    "одноручные мечи": "weapon.onesword",
+    "одноручный меч": "weapon.onesword",
+    "одноручные топоры": "weapon.oneaxe",
+    "одноручный топор": "weapon.oneaxe",
+    "одноручные булавы": "weapon.onemace",
+    "одноручная булава": "weapon.onemace",
+    "двуручные мечи": "weapon.twosword",
+    "двуручный меч": "weapon.twosword",
+    "двуручные топоры": "weapon.twoaxe",
+    "двуручный топор": "weapon.twoaxe",
+    "двуручные булавы": "weapon.twomace",
+    "двуручная булава": "weapon.twomace",
+    "луки": "weapon.bow",
+    "лук": "weapon.bow",
+    "самострелы": "weapon.crossbow",
+    "самострел": "weapon.crossbow",
+    "посохи": "weapon.staff",
+    "посох": "weapon.staff",
+    "боевые посохи": "weapon.warstaff",
+    "боевой посох": "weapon.warstaff",
+    "жезлы": "weapon.wand",
+    "жезл": "weapon.wand",
+    "скипетры": "weapon.sceptre",
+    "скипетр": "weapon.sceptre",
+    "кинжалы": "weapon.dagger",
+    "кинжал": "weapon.dagger",
+    "когти": "weapon.claw",
+    "коготь": "weapon.claw",
+    "копья": "weapon.spear",
+    "копьё": "weapon.spear",
+    "копье": "weapon.spear",
+    "кистени": "weapon.flail",
+    "кистень": "weapon.flail",
+    "талисманы": "weapon.talisman",
+    "талисман": "weapon.talisman",
+    "удочки": "weapon.rod",
+    "камень умения": "gem.activegem",
+    "камни умений": "gem.activegem",
+    "камень умений": "gem.activegem",
+    "камень поддержки": "gem.supportgem",
+    "камни поддержки": "gem.supportgem",
+    "мета-камень": "gem.metagem",
+    "мета камни": "gem.metagem",
+    "самоцветы": "jewel",
+    "самоцвет": "jewel",
+    "флаконы": "flask",
+    "флакон": "flask",
+    "флакон жизни": "flask.life",
+    "флакон маны": "flask.mana",
+    "обереги": "flask.charm",
+    "оберег": "flask.charm",
+    "путевые камни": "map.waystone",
+    "путевой камень": "map.waystone",
+    "фрагменты карты": "map.fragment",
+    "фрагмент карты": "map.fragment",
+    "журналы": "map.logbook",
+    "журнал": "map.logbook",
+    "камни разлома": "map.breachstone",
+    "камень разлома": "map.breachstone",
+    "плитки": "map.tablet",
+    "плитка": "map.tablet",
+    "гадальные карты": "card",
+    "гадальная карта": "card",
+    "реликвии": "sanctum.relic",
+    "реликвия": "sanctum.relic",
+    "валюта": "currency",
+    "предсказания": "currency.omen",
+    "предсказание": "currency.omen",
+    "руны": "currency.rune",
+    "руна": "currency.rune",
+    "сферы душ": "currency.soulcore",
+    "сфера душ": "currency.soulcore",
+    "камни душ": "currency.soulcore",
+    "камень душ": "currency.soulcore",
+    "идолы": "currency.idol",
+    "идол": "currency.idol",
+    # Английские названия классов предметов
+    "gloves": "armour.gloves",
+    "body armours": "armour.chest",
+    "body armour": "armour.chest",
+    "helmets": "armour.helmet",
+    "helmet": "armour.helmet",
+    "boots": "armour.boots",
+    "shields": "armour.shield",
+    "shield": "armour.shield",
+    "tower shields": "armour.towershield",
+    "targes": "armour.targe",
+    "crest shields": "armour.crestshield",
+    "bucklers": "armour.buckler",
+    "foci": "armour.focus",
+    "focus": "armour.focus",
+    "quivers": "armour.quiver",
+    "quiver": "armour.quiver",
+    "rings": "accessory.ring",
+    "ring": "accessory.ring",
+    "amulets": "accessory.amulet",
+    "amulet": "accessory.amulet",
+    "belts": "accessory.belt",
+    "belt": "accessory.belt",
+    "one hand swords": "weapon.onesword",
+    "one-handed swords": "weapon.onesword",
+    "one hand axes": "weapon.oneaxe",
+    "one-handed axes": "weapon.oneaxe",
+    "one hand maces": "weapon.onemace",
+    "one-handed maces": "weapon.onemace",
+    "two hand swords": "weapon.twosword",
+    "two-handed swords": "weapon.twosword",
+    "two hand axes": "weapon.twoaxe",
+    "two-handed axes": "weapon.twoaxe",
+    "two hand maces": "weapon.twomace",
+    "two-handed maces": "weapon.twomace",
+    "bows": "weapon.bow",
+    "bow": "weapon.bow",
+    "crossbows": "weapon.crossbow",
+    "crossbow": "weapon.crossbow",
+    "staves": "weapon.staff",
+    "staff": "weapon.staff",
+    "quarterstaves": "weapon.warstaff",
+    "quarterstaff": "weapon.warstaff",
+    "wands": "weapon.wand",
+    "wand": "weapon.wand",
+    "sceptres": "weapon.sceptre",
+    "sceptre": "weapon.sceptre",
+    "daggers": "weapon.dagger",
+    "dagger": "weapon.dagger",
+    "claws": "weapon.claw",
+    "claw": "weapon.claw",
+    "spears": "weapon.spear",
+    "spear": "weapon.spear",
+    "flails": "weapon.flail",
+    "flail": "weapon.flail",
+    "talismans": "weapon.talisman",
+    "talisman": "weapon.talisman",
+    "fishing rods": "weapon.rod",
+    "skill gems": "gem.activegem",
+    "skill gem": "gem.activegem",
+    "support gems": "gem.supportgem",
+    "support gem": "gem.supportgem",
+    "meta gems": "gem.metagem",
+    "meta gem": "gem.metagem",
+    "gems": "gem",
+    "jewels": "jewel",
+    "jewel": "jewel",
+    "flasks": "flask",
+    "flask": "flask",
+    "life flasks": "flask.life",
+    "life flask": "flask.life",
+    "mana flasks": "flask.mana",
+    "mana flask": "flask.mana",
+    "charms": "flask.charm",
+    "charm": "flask.charm",
+    "waystones": "map.waystone",
+    "waystone": "map.waystone",
+    "map fragments": "map.fragment",
+    "map fragment": "map.fragment",
+    "logbooks": "map.logbook",
+    "logbook": "map.logbook",
+    "breachstones": "map.breachstone",
+    "breachstone": "map.breachstone",
+    "tablets": "map.tablet",
+    "tablet": "map.tablet",
+    "divination cards": "card",
+    "divination card": "card",
+    "relics": "sanctum.relic",
+    "relic": "sanctum.relic",
+    "currency": "currency",
+    "omens": "currency.omen",
+    "omen": "currency.omen",
+    "runes": "currency.rune",
+    "rune": "currency.rune",
+    "soul cores": "currency.soulcore",
+    "soul core": "currency.soulcore",
+    "idols": "currency.idol",
+    "idol": "currency.idol",
+}
+
+_CLASS_NORM_RE = re.compile(r"[^0-9a-zа-я]+")
+
+
+def resolve_category(item: Item) -> str | None:
+    """Категория trade2 по классу предмета из текста игры (или None, если неизвестна)."""
+    raw = str(getattr(item, "item_class", "") or "").strip().lower().replace("ё", "е")
+    if not raw:
+        return None
+    key = " ".join(_CLASS_NORM_RE.sub(" ", raw).split())
+    if not key:
+        return None
+    if key in _CATEGORY_BY_CLASS:
+        return _CATEGORY_BY_CLASS[key]
+    # Иногда класс приходит с уточнением в скобках или лишними словами — ищем вхождение.
+    for name, category in sorted(_CATEGORY_BY_CLASS.items(), key=lambda pair: -len(pair[0])):
+        if name in key:
+            return category
+    return None
 
 
 @dataclass
@@ -163,9 +390,23 @@ def build_query_plans(
             corrupted_override = bool(meta.get("corrupted"))
     effective_rarity = rarity_override or item.rarity or "rare"
     effective_unique = effective_rarity == "unique"
+    category = resolve_category(item)
+    uses_remaining = getattr(item, "uses_remaining", None)
+    usage_entry = None
+    if isinstance(uses_remaining, int) and not isinstance(uses_remaining, bool) and uses_remaining >= 0:
+        usage_entry = {
+            "id": TABLET_USES_STAT_ID,
+            "disabled": False,
+            "value": {"min": uses_remaining, "max": uses_remaining},
+        }
+    # Плитки всегда ищутся по выбранной базе (например, «Плитка Экспедиции» / Expedition Tablet),
+    # независимо от переключателя «База».
+    is_tablet = category == "map.tablet" or usage_entry is not None
     use_base = True
     if isinstance(meta, dict) and "base" in meta:
         use_base = bool(meta.get("base"))
+    if is_tablet:
+        use_base = True
     if use_base and en_name is None and effective_unique:
         guess = guess_names(item, "name") if guess_names is not None else None
         if guess is None and base_types is not None and hasattr(base_types, "best_match"):
@@ -181,10 +422,23 @@ def build_query_plans(
     if use_base and not en_name and not en_base:
         return []
 
-    base_query: dict = {"status": {"option": "online"}}
+    # Только лоты с мгновенным выкупом (Instant Buyout / «Мгновенный выкуп»).
+    base_query: dict = {"status": {"option": "securable"}}
     rarity = effective_rarity if effective_rarity in ("rare", "magic", "normal", "unique") else "rare"
+
+    def add_category(query: dict) -> None:
+        if not category:
+            return
+        type_filters = (
+            query.setdefault("filters", {})
+            .setdefault("type_filters", {})
+            .setdefault("filters", {})
+        )
+        type_filters.setdefault("category", {"option": category})
+
     if not use_base:
         base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
+        add_category(base_query)
     elif effective_unique:
         if en_name:
             base_query["name"] = en_name
@@ -192,11 +446,13 @@ def build_query_plans(
             base_query["type"] = en_base
         if not en_name:
             base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": "unique"}}}}
+            add_category(base_query)
     else:
         if not en_base:
             return []
         base_query["type"] = en_base
         base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
+        add_category(base_query)
 
     if level_override is not None and level_override > 0:
         type_filters = (
@@ -296,6 +552,35 @@ def build_query_plans(
         seen_queries.append(query)
         plans.append(QueryPlan(name=name, query=query, matched=matched_count, total_mods=total_mods))
 
+    has_usage_filter = any(
+        filter_.stat_id == TABLET_USES_STAT_ID
+        for group in filter_groups
+        for filter_ in group
+    )
+    # В окне прайс-чека модов свойство зарядов есть в списке свойств и управляется его галочкой;
+    # в окне плитки (без списка свойств) фильтр зарядов добавляется автоматически.
+    ui_manages_usage = (
+        isinstance(meta, dict) and bool(meta.get("tablet")) and selected_filters is not None
+    )
+    auto_usage_entry = (
+        usage_entry
+        if usage_entry is not None and not has_usage_filter and not ui_manages_usage
+        else None
+    )
+
+    def add_plan_with_usage(name: str, query: dict) -> None:
+        """Добавляет план поиска; для плиток в запросе остаётся фильтр числа зарядов."""
+        if auto_usage_entry is not None:
+            with_usage = copy.deepcopy(query)
+            stats = with_usage.get("stats")
+            if isinstance(stats, list):
+                stats.append({"type": "and", "filters": [copy.deepcopy(auto_usage_entry)]})
+            else:
+                with_usage["stats"] = [{"type": "and", "filters": [copy.deepcopy(auto_usage_entry)]}]
+            add_plan(name, with_usage)
+            return
+        add_plan(name, copy.deepcopy(query))
+
     def _stat_groups(with_values: bool) -> list[dict]:
         groups: list[dict] = []
         and_entries: list[dict] = []
@@ -318,16 +603,16 @@ def build_query_plans(
         ):
             query = copy.deepcopy(base_query)
             query["stats"] = with_values
-            add_plan("all_mods", query)
+            add_plan_with_usage("all_mods", query)
         presence = _stat_groups(False)
         query = copy.deepcopy(base_query)
         query["stats"] = presence
-        add_plan("mods_presence", query)
+        add_plan_with_usage("mods_presence", query)
         relaxed_base = _without_ilvl(base_query)
         if relaxed_base != base_query:
             query = copy.deepcopy(relaxed_base)
             query["stats"] = presence
-            add_plan("mods_without_ilvl", query)
+            add_plan_with_usage("mods_without_ilvl", query)
     else:
-        add_plan("base", copy.deepcopy(base_query))
+        add_plan_with_usage("base", base_query)
     return plans

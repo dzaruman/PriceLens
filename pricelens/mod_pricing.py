@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from pricelens.item_text import Item, parse_item_text
+from pricelens.item_text import Item, parse_item_text, parse_uses_line
 from pricelens.mod_stats import BaseTypes, ModStats, strip_trade_tags
 from pricelens.price_estimate import estimate_from_listings
-from pricelens.trade_client import TradeClient, search_url
+from pricelens.trade_client import TradeClient, resolve_site_host, resolve_trade_host, search_url
 from pricelens.trade_query import QueryPlan, build_query_plans
 
 def _currency_ru_path() -> Path:
@@ -151,6 +153,214 @@ def _mod_line_text(value) -> str:
     return strip_trade_tags(str(value or "").strip())
 
 
+_PROPERTY_TAG_RE = re.compile(r"\[(?:[^\]|]*\|)?([^\]]+)\]")
+_DAMAGE_RANGE_RE = re.compile(r"(-?\d+(?:[.,]\d+)?)\s*[-–—]\s*(-?\d+(?:[.,]\d+)?)")
+
+
+def _plain_property_name(name) -> str:
+    text = _PROPERTY_TAG_RE.sub(lambda match: match.group(1), str(name or ""))
+    return " ".join(text.lower().split())
+
+
+def _property_text_map(item: dict) -> dict[str, str]:
+    result: dict[str, str] = {}
+    properties = item.get("properties") if isinstance(item.get("properties"), list) else []
+    for prop in properties:
+        if not isinstance(prop, dict):
+            continue
+        name = _plain_property_name(prop.get("name"))
+        if not name or name in result:
+            continue
+        values = prop.get("values")
+        text = ""
+        if isinstance(values, list) and values:
+            first = values[0]
+            if isinstance(first, (list, tuple)) and first:
+                text = str(first[0] or "").strip()
+            elif first is not None:
+                text = str(first).strip()
+        if text:
+            result[name] = text
+    return result
+
+
+def _to_number(value) -> float | None:
+    text = str(value or "").replace("%", "").replace(",", ".").strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _fmt_stat(value, decimals: int = 1) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(number):
+        return ""
+    if abs(number - round(number)) < 1e-9:
+        return str(int(round(number)))
+    return f"{number:.{decimals}f}".rstrip("0").rstrip(".")
+
+
+def _preview_stats(item: dict, language: str = "ru") -> list[dict]:
+    """Характеристики лота с учётом улучшений: броня/уклонение/щит и ДПС/скорость атаки."""
+    lang = "en" if str(language or "").lower().startswith("en") else "ru"
+    extended = item.get("extended") if isinstance(item.get("extended"), dict) else {}
+    props = _property_text_map(item)
+
+    def ext_num(key: str) -> float | None:
+        value = extended.get(key)
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            number = float(value)
+            if math.isfinite(number) and number > 0:
+                return number
+        return None
+
+    defense_values: dict[str, float] = {}
+    for key, prop_name in (("ar", "armour"), ("ev", "evasion rating"), ("es", "energy shield"), ("ward", "ward")):
+        value = ext_num(key)
+        if value is None and prop_name in props:
+            parsed = _to_number(props.get(prop_name))
+            if parsed is not None and parsed > 0:
+                value = parsed
+        if value is not None:
+            defense_values[key] = value
+
+    aps_text = props.get("attacks per second", "")
+    crit_text = props.get("critical hit chance", "") or props.get("critical strike chance", "")
+    dps_value = ext_num("dps")
+    pdps_value = ext_num("pdps")
+    edps_value = ext_num("edps")
+
+    if dps_value is None and pdps_value is None and edps_value is None and aps_text:
+        aps_value = _to_number(aps_text)
+        if aps_value and aps_value > 0:
+            def avg_range(name: str) -> float:
+                raw = str(props.get(name, "")).replace(",", ".")
+                match = _DAMAGE_RANGE_RE.search(raw)
+                if match:
+                    return (float(match.group(1)) + float(match.group(2))) / 2.0
+                single = _to_number(raw)
+                return single or 0.0
+
+            physical = avg_range("physical damage") * aps_value
+            elemental = sum(
+                avg_range(name) for name in ("fire damage", "cold damage", "lightning damage")
+            ) * aps_value
+            chaos = avg_range("chaos damage") * aps_value
+            if physical > 0:
+                pdps_value = physical
+            if elemental > 0:
+                edps_value = elemental
+            total = physical + elemental + chaos
+            if total > 0:
+                dps_value = total
+
+    if not aps_text:
+        aps_ext = ext_num("aps")
+        if aps_ext is not None:
+            aps_text = _fmt_stat(aps_ext, 2)
+    if not crit_text:
+        crit_ext = ext_num("crit")
+        if crit_ext is not None:
+            crit_text = f"{_fmt_stat(crit_ext, 2)}%"
+
+    stats: list[dict] = []
+
+    def add(key: str, ru_label: str, en_label: str, value: str) -> None:
+        text_value = str(value or "").strip()
+        if text_value:
+            stats.append({"key": key, "label": ru_label if lang == "ru" else en_label, "value": text_value})
+
+    for key, ru_label, en_label in (
+        ("ar", "Броня", "Armour"),
+        ("ev", "Уклонение", "Evasion Rating"),
+        ("es", "Энергетический щит", "Energy Shield"),
+        ("ward", "Оберег", "Ward"),
+    ):
+        value = defense_values.get(key)
+        if value is not None:
+            add(key, ru_label, en_label, _fmt_stat(value))
+    if dps_value is not None:
+        add("dps", "ДПС", "DPS", _fmt_stat(dps_value, 1))
+    if pdps_value is not None:
+        add("pdps", "Физ. ДПС", "Phys. DPS", _fmt_stat(pdps_value, 1))
+    if edps_value is not None:
+        add("edps", "Стих. ДПС", "Elem. DPS", _fmt_stat(edps_value, 1))
+    if aps_text:
+        add("aps", "Скорость атаки", "Attacks per Second", aps_text)
+    if crit_text:
+        add("crit", "Шанс крит. попадания", "Critical Hit Chance", crit_text)
+    uses_remaining = None
+    for mod_key in (
+        "implicitMods",
+        "explicitMods",
+        "enchantMods",
+        "runeMods",
+        "fracturedMods",
+        "desecratedMods",
+        "craftedMods",
+    ):
+        values = item.get(mod_key)
+        if not isinstance(values, list):
+            continue
+        for value in values:
+            parsed_uses = parse_uses_line(_mod_line_text(value))
+            if parsed_uses is not None:
+                uses_remaining = parsed_uses
+                break
+        if uses_remaining is not None:
+            break
+    if uses_remaining is not None:
+        add("uses", "Заряды", "Uses remaining", str(uses_remaining))
+    return stats
+
+
+def _is_linked_label_line(text: str) -> bool:
+    """Строка «Связаны» / «Связаны: …» / «Bonded:» — игнорируется в свойствах лота."""
+    value = str(text or "").strip().lower()
+    if value.startswith("связаны"):
+        return True
+    return value.rstrip(":").strip() in ("связанное", "связано", "bonded")
+
+
+def _preview_sockets(item: dict) -> list[dict]:
+    """Гнёзда предмета из trade2: заполненные определяются по socketedItems[].socket."""
+    raw_sockets = item.get("sockets")
+    if not isinstance(raw_sockets, list):
+        return []
+    occupied: set[int] = set()
+    socketed = item.get("socketedItems")
+    if isinstance(socketed, list):
+        for index, entry in enumerate(socketed):
+            if not isinstance(entry, dict):
+                continue
+            sock = entry.get("socket")
+            if isinstance(sock, int) and not isinstance(sock, bool):
+                occupied.add(sock)
+            else:
+                occupied.add(index)
+    result: list[dict] = []
+    for index, socket in enumerate(raw_sockets):
+        if isinstance(socket, dict):
+            group = socket.get("group", index)
+            socket_type = str(socket.get("type") or "rune")
+            filled = bool(socket.get("filled")) if "filled" in socket else index in occupied
+        else:
+            group = index
+            socket_type = "rune"
+            filled = index in occupied
+        result.append({"group": group, "type": socket_type, "filled": bool(filled)})
+    return result
+
+
 def _preview_data(item: dict, price: str, indexed: str, seller: str, language: str = "ru", mod_stats=None) -> dict:
     mods: list[dict] = []
     sections = (
@@ -170,11 +380,18 @@ def _preview_data(item: dict, price: str, indexed: str, seller: str, language: s
             text = _mod_line_text(line)
             if not text:
                 continue
-            if language == "ru" and mod_stats is not None:
-                translated = mod_stats.translate(text, "en", "ru")
-                if translated:
-                    text = translated
-            mods.append({"text": text, "type": kind})
+            # В описании мода trade2 могут быть переносы строк (например, у плиток:
+            # «Добавляет ... на карту\nОсталось зарядов - 10»). Разбиваем на отдельные
+            # строки, чтобы превью считало высоту и строки не наезжали друг на друга.
+            parts = [part.strip() for part in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") if part.strip()]
+            for part in parts:
+                if _is_linked_label_line(part):
+                    continue
+                if language == "ru" and mod_stats is not None:
+                    translated = mod_stats.translate(part, "en", "ru")
+                    if translated:
+                        part = translated
+                mods.append({"text": part, "type": kind})
     if item.get("corrupted"):
         mods.append({"text": "Осквернено", "type": "status"})
     if item.get("identified") is False:
@@ -184,6 +401,8 @@ def _preview_data(item: dict, price: str, indexed: str, seller: str, language: s
         "base": str(item.get("typeLine") or item.get("baseType") or "").strip(),
         "rarity": str(item.get("rarity") or "").strip().lower(),
         "mods": mods,
+        "stats": _preview_stats(item, language),
+        "sockets": _preview_sockets(item),
         "price": price,
         "indexed": indexed,
         "seller": seller,
@@ -207,6 +426,7 @@ def summarize_listings(listings, limit: int = 15, language: str = "ru", mod_stat
         indexed = entry.get("indexed") or ""
         seller_text = str(seller or "—")
         currency_key = str(price.get("currency") or "").strip().lower()
+        listing_id = str(listing.get("id") or item_info.get("id") or "").strip()
         rows.append(
             {
                 "price": price_text or "—",
@@ -214,6 +434,8 @@ def summarize_listings(listings, limit: int = 15, language: str = "ru", mod_stat
                 "ilvl": ilvl,
                 "indexed": indexed,
                 "seller": seller_text,
+                "listing_id": listing_id,
+                "instant": entry.get("fee") is not None,
                 "preview": _preview_data(
                     item_info,
                     price_text,
@@ -266,7 +488,9 @@ class ModPriceResult:
     search_url: str = ""
     error: str = ""
     cached: bool = False
+    partial: bool = False
     listings: list = field(default_factory=list)
+    search_id: str = ""
 
 
 class ModPriceChecker:
@@ -284,16 +508,14 @@ class ModPriceChecker:
         self.mod_stats = mod_stats or ModStats()
         self.base_types = base_types or BaseTypes()
         self._client = client
-        self._client_factory = client_factory or (
-            lambda league, poesessid: TradeClient(league=league, poesessid=poesessid)
-        )
+        self._client_factory = client_factory or (lambda league: TradeClient(league=league))
         self._clock = clock
         self.min_results = int(min_results)
         self._cache: dict[str, tuple[float, ModPriceResult]] = {}
 
     def _client_for(self, league: str) -> TradeClient:
         if self._client is None:
-            self._client = self._client_factory(league, str(self.config.get("trade_poesessid") or ""))
+            self._client = self._client_factory(league)
         self._client.league = league
         return self._client
 
@@ -308,6 +530,7 @@ class ModPriceChecker:
         stat_values=None,
         selected_filters=None,
         meta=None,
+        on_progress=None,
     ) -> ModPriceResult:
         item = parse_item_text(item_text)
         if item is None:
@@ -361,7 +584,8 @@ class ModPriceChecker:
                 meta_token = json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
                 meta_token = str(meta)
-        cache_payload = f"{league}|{lang}|{item_text.strip()}|{selection_token}|{values_token}|{filters_token}|{meta_token}"
+        trade_host = resolve_trade_host(self.config.get("trade_site", "www"), lang)
+        cache_payload = f"{league}|{trade_host}|{lang}|{item_text.strip()}|{selection_token}|{values_token}|{filters_token}|{meta_token}"
         key = hashlib.sha1(cache_payload.encode("utf-8")).hexdigest()
         try:
             ttl = max(0.0, float(self.config.get("trade_cache_minutes", 10) or 0) * 60.0)
@@ -374,8 +598,20 @@ class ModPriceChecker:
             return result
 
         client = self._client_for(league)
+        if isinstance(client, TradeClient):
+            client.trade_host = trade_host
+            client.fetch_host = resolve_site_host(lang)
         result = ModPriceResult(item=item, total_mods=total_mods)
         last_error = ""
+
+        def emit_progress(current: ModPriceResult) -> None:
+            if on_progress is None:
+                return
+            try:
+                on_progress(replace(current, partial=True, item=None))
+            except Exception:
+                pass
+
         for plan in plans:
             found = client.search(plan.query)
             if not found:
@@ -392,10 +628,30 @@ class ModPriceChecker:
             result.plan = plan.name
             result.matched_mods = plan.matched
             result.total = total
-            result.search_url = search_url(league, search_id)
+            result.search_url = search_url(league, search_id, language=lang)
+            result.search_id = search_id
             last_error = ""
             if total > 0 and ids and search_id:
-                listings = client.fetch(ids[:15], search_id)
+                emit_progress(result)
+                chunks: dict[int, list[dict]] = {}
+
+                def on_chunk(index, rows, _total_chunks, base=result):
+                    chunks[index] = list(rows or [])
+                    combined: list[dict] = []
+                    for key_index in sorted(chunks):
+                        combined.extend(chunks[key_index])
+                    partial = replace(base, item=None)
+                    partial.listings = summarize_listings(combined, language=lang, mod_stats=self.mod_stats)
+                    estimate_partial = estimate_from_listings(combined, chaos_per_div, exalted_per_div)
+                    if estimate_partial:
+                        partial.price_div = estimate_partial["median_div"]
+                        partial.min_div = estimate_partial["min_div"]
+                    emit_progress(partial)
+
+                try:
+                    listings = client.fetch(ids[:20], search_id, concurrent=True, on_chunk=on_chunk)
+                except TypeError:
+                    listings = client.fetch(ids[:20], search_id)
                 estimate = estimate_from_listings(listings, chaos_per_div, exalted_per_div)
                 rows = summarize_listings(listings, language=lang, mod_stats=self.mod_stats)
                 if rows:

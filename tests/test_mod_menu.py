@@ -63,6 +63,60 @@ def test_build_mod_options_marks_matched_and_unmatched_mods():
     assert options[1].matched is True
 
 
+def test_build_mod_options_includes_tablet_charges_filter():
+    from pricelens.trade_query import TABLET_USES_STAT_ID
+
+    item = parse_item_text(
+        "Класс предмета: Плитки\n"
+        "Редкость: Редкий\n"
+        "Фантастический эдикт\n"
+        "Плитка Экспедиции\n"
+        "--------\n"
+        "Уровень предмета: 82\n"
+        "--------\n"
+        "Добавляет калгууранскую экспедицию на карту\n"
+        "Осталось зарядов - 10\n"
+    )
+    assert item is not None
+    options = build_mod_options(item, MOD_STATS, "ru")
+    charges = [option for option in options if option.text == "Осталось зарядов - 10"]
+    assert len(charges) == 1
+    option = charges[0]
+    assert option.matched is True
+    assert option.selected is True
+    stat = option.stats[0]
+    assert stat.stat_id == TABLET_USES_STAT_ID
+    assert stat.min_text == "10"
+    assert stat.max_text == "10"
+    assert stat.selected is True
+    filters = selected_filters(options)
+    usage = [entry for entry in filters if entry.get("stat_id") == TABLET_USES_STAT_ID]
+    assert usage == [
+        {
+            "stat_id": TABLET_USES_STAT_ID,
+            "stat_ids": [TABLET_USES_STAT_ID],
+            "min": 10.0,
+            "max": 10.0,
+        }
+    ]
+
+    en_item = parse_item_text(
+        "Item Class: Tablets\n"
+        "Rarity: Rare\n"
+        "Mythic Liturgy\n"
+        "Expedition Tablet\n"
+        "--------\n"
+        "Adds a Kalguuran Expedition to a Map\n"
+        "7 uses remaining\n"
+    )
+    assert en_item is not None
+    en_options = build_mod_options(en_item, MOD_STATS, "en")
+    en_charges = [option for option in en_options if option.text == "7 uses remaining"]
+    assert len(en_charges) == 1
+    assert en_charges[0].stats[0].min_text == "7"
+    assert en_charges[0].stats[0].max_text == "7"
+
+
 def test_selected_stat_ids_returns_only_checked_matched_mods():
     item = parse_item_text(RARE_RU)
     options = build_mod_options(item, MOD_STATS, "ru")
@@ -113,6 +167,24 @@ def test_mod_stats_match_respects_rune_kind():
         "rune",
         "desecrated",
     ]
+
+
+def test_mod_stats_match_falls_back_to_other_language():
+    stats = ModStats(
+        {
+            "stats": [
+                {
+                    "id": "base_maximum_life",
+                    "better": 1,
+                    "matchers": {"en": ["# to maximum life"]},
+                    "ids": {"explicit": "explicit.stat_3299347043"},
+                }
+            ]
+        }
+    )
+    match = stats.match("+70 to maximum Life", "ru", "explicit")
+    assert match is not None
+    assert match.stat_id == "explicit.stat_3299347043"
 
 
 def test_build_query_plans_with_empty_selection_returns_base_only():
@@ -257,13 +329,19 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
     assert filters == [
         {
             "stat_id": "explicit.stat_phys",
-            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "stat_ids": ["explicit.stat_phys"],
+            "min": 27.0,
+            "max": None,
+        },
+        {
+            "stat_id": "desecrated.stat_phys",
+            "stat_ids": ["desecrated.stat_phys"],
             "min": 41.0,
             "max": None,
         },
         {
-            "stat_id": "explicit.stat_acc",
-            "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
+            "stat_id": "desecrated.stat_acc",
+            "stat_ids": ["desecrated.stat_acc"],
             "min": 63.0,
             "max": None,
         },
@@ -279,7 +357,7 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
     assert selected_filters(options) == [
         {
             "stat_id": "explicit.stat_phys",
-            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "stat_ids": ["explicit.stat_phys"],
             "min": 27.0,
             "max": None,
         }
@@ -292,7 +370,13 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
     assert selected_filters(options) == [
         {
             "stat_id": "explicit.stat_phys",
-            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "stat_ids": ["explicit.stat_phys"],
+            "min": 27.0,
+            "max": None,
+        },
+        {
+            "stat_id": "desecrated.stat_phys",
+            "stat_ids": ["desecrated.stat_phys"],
             "min": 41.0,
             "max": None,
         },
@@ -307,13 +391,13 @@ def test_build_mod_options_groups_hybrid_mod_into_one_block():
     assert selected_filters(options) == [
         {
             "stat_id": "explicit.stat_phys",
-            "stat_ids": ["explicit.stat_phys", "desecrated.stat_phys"],
+            "stat_ids": ["explicit.stat_phys"],
             "min": 27.0,
             "max": None,
         },
         {
-            "stat_id": "explicit.stat_acc",
-            "stat_ids": ["explicit.stat_acc", "desecrated.stat_acc"],
+            "stat_id": "desecrated.stat_acc",
+            "stat_ids": ["desecrated.stat_acc"],
             "min": 63.0,
             "max": None,
         },
@@ -433,6 +517,94 @@ def test_summarize_listings_extracts_columns():
         "+30% to Fire Resistance",
         "Осквернено",
     ]
+
+
+def test_summarize_listings_preview_includes_armour_stats_with_augments():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {
+                    "price": {"amount": 1, "currency": "divine"},
+                    "account": {"name": "Seller"},
+                },
+                "item": {
+                    "name": "Brood Suit",
+                    "typeLine": "Austere Garb",
+                    "baseType": "Austere Garb",
+                    "rarity": "rare",
+                    "ilvl": 82,
+                    "properties": [
+                        {"name": "[Armour]", "values": [["84", 0]]},
+                        {"name": "[Evasion|Evasion Rating]", "values": [["77", 0]]},
+                        {"name": "[EnergyShield|Energy Shield]", "values": [["65", 0]]},
+                    ],
+                    "extended": {"ar": 101, "ar_aug": True, "ev": 92, "ev_aug": True, "es": 78, "es_aug": True},
+                },
+            }
+        ],
+        language="ru",
+    )
+    stats = {entry["key"]: (entry["label"], entry["value"]) for entry in rows[0]["preview"]["stats"]}
+    assert stats == {
+        "ar": ("Броня", "101"),
+        "ev": ("Уклонение", "92"),
+        "es": ("Энергетический щит", "78"),
+    }
+
+
+def test_summarize_listings_preview_includes_weapon_dps_and_attack_speed():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {
+                    "price": {"amount": 1, "currency": "exalted"},
+                    "account": {"name": "Seller"},
+                },
+                "item": {
+                    "name": "Empyrean Saw",
+                    "typeLine": "Montante",
+                    "baseType": "Montante",
+                    "rarity": "rare",
+                    "ilvl": 77,
+                    "properties": [
+                        {"name": "[Physical] Damage", "values": [["67-100", 0]]},
+                        {"name": "[Critical|Critical Hit] Chance", "values": [["6.50%", 0]]},
+                        {"name": "Attacks per Second", "values": [["1.15", 0]]},
+                    ],
+                    "extended": {"dps": 150.08, "pdps": 115, "edps": 35.07},
+                },
+            }
+        ],
+        language="ru",
+    )
+    stats = {entry["key"]: (entry["label"], entry["value"]) for entry in rows[0]["preview"]["stats"]}
+    assert stats == {
+        "dps": ("ДПС", "150.1"),
+        "pdps": ("Физ. ДПС", "115"),
+        "edps": ("Стих. ДПС", "35.1"),
+        "aps": ("Скорость атаки", "1.15"),
+        "crit": ("Шанс крит. попадания", "6.50%"),
+    }
+
+
+def test_summarize_listings_preview_stats_use_english_labels():
+    rows = summarize_listings(
+        [
+            {
+                "listing": {"price": {"amount": 1, "currency": "divine"}, "account": {"name": "Seller"}},
+                "item": {
+                    "name": "Brood Suit",
+                    "typeLine": "Austere Garb",
+                    "rarity": "rare",
+                    "properties": [{"name": "[Armour]", "values": [["84", 0]]}],
+                    "extended": {"ar": 101},
+                },
+            }
+        ],
+        language="en",
+    )
+    stats = {entry["key"]: (entry["label"], entry["value"]) for entry in rows[0]["preview"]["stats"]}
+    assert stats == {"ar": ("Armour", "101")}
 
 
 def test_summarize_listings_translates_current_currency():
@@ -815,6 +987,34 @@ def test_apply_result_sends_only_matched_mods_without_price_to_listing_window():
     ]
 
 
+def test_apply_result_partial_keeps_searching_and_updates_rows():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._result = None
+    menu._search_in_flight = True
+    menu._auto_pending = False
+    menu._price_text_fn = lambda result: "3.5 div"
+    menu._info_text_fn = lambda result: "Лотов: 7 · Модов: 2/2"
+    menu._error_text = lambda result: "Цена не найдена"
+    received = []
+    menu._sync_listing = lambda **kwargs: received.append(kwargs)
+    rows = [{"price": "2 div", "currency": "divine", "ilvl": 84, "indexed": "", "seller": "seller"}]
+    result = ModPriceResult(total=7, partial=True, listings=rows, search_url="https://example.test/q")
+    menu._apply_result(result)
+    assert menu._search_in_flight is True
+    assert menu._current_search_url() == "https://example.test/q"
+    assert received == [
+        {
+            "rows": rows,
+            "status": "",
+            "searching": True,
+            "info_line": "Лотов: 7 · Модов: 2/2",
+        }
+    ]
+
+
 def test_meta_payload_includes_base_toggle():
     from pricelens import mod_menu
 
@@ -830,6 +1030,54 @@ def test_meta_payload_includes_base_toggle():
     menu._toggle_base()
     assert menu._meta["base"] is False
     assert menu.meta_payload()["base"] is False
+
+
+def test_meta_payload_base_search_disabled_by_default():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._meta = {"level": "", "rarity": "rare", "corrupted": False}
+    menu._dps_vars = {}
+    assert menu.meta_payload()["base"] is False
+
+    menu._render = lambda: None
+    menu._schedule_auto_search = lambda: None
+    menu._toggle_base()
+    assert menu._meta["base"] is True
+
+
+def test_tablet_mod_menu_forces_base_and_hides_base_toggle():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._is_tablet = True
+    menu._meta = {"level": "", "rarity": "rare", "corrupted": False, "base": False}
+    menu._dps_vars = {}
+    assert menu.meta_payload()["base"] is True
+    menu._meta["base"] = False
+    menu._render = lambda: None
+    menu._schedule_auto_search = lambda: None
+    menu._toggle_base()
+    assert menu._meta["base"] is False
+    assert menu.meta_payload()["base"] is True
+
+
+def test_mod_menu_title_includes_category_and_keeps_base_name():
+    from pricelens.mod_menu import mod_menu_title
+
+    item = parse_item_text(
+        "Класс предмета: Перчатки\nРедкость: Редкий\nУнылый хват\nИзысканные перчатки\n"
+    )
+    assert item is not None
+    assert mod_menu_title(item) == "Перчатки · Изысканные перчатки"
+
+    unique = parse_item_text(
+        "Класс предмета: Перчатки\nРедкость: Уникальный\nУнылый хват\nИзысканные перчатки\n"
+    )
+    assert mod_menu_title(unique) == "Перчатки · Унылый хват"
+
+    no_class = parse_item_text("Редкость: Редкий\nУнылый хват\nИзысканные перчатки\n")
+    assert mod_menu_title(no_class) == "Изысканные перчатки"
 
 
 def test_initial_dps_text_reduces_by_ten_percent_rounded_up():

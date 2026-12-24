@@ -3,16 +3,41 @@ from __future__ import annotations
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote
 
 import requests
 
 from pricelens.ninja_client import USER_AGENT
 
+DEFAULT_TRADE_HOST = "www.pathofexile.com"
+# Региональные trade2-хосты (например, ru.pathofexile.com) требуют локализованные
+# названия баз, тогда как запросы PriceLens строятся по английским названиям.
+TRADE_HOSTS = {
+    "www": "www.pathofexile.com",
+}
+# Публичный сайт trade2 открывается в языковой версии из настроек программы.
+SITE_HOSTS = {
+    "ru": "ru.pathofexile.com",
+    "en": "www.pathofexile.com",
+}
 SEARCH_URL = "https://www.pathofexile.com/api/trade2/search/poe2/{league}"
 FETCH_URL = "https://www.pathofexile.com/api/trade2/fetch/{ids}"
 SITE_URL = "https://www.pathofexile.com/trade2/search/poe2/{league}/{search_id}"
 _RATE_WAIT_RE = re.compile(r"(?:wait|подождите)\D{0,20}(\d+)\s*(?:seconds?|сек)", re.IGNORECASE)
+
+
+def resolve_trade_host(value: str = "auto", language: str = "ru") -> str:
+    """Хост trade2 API. Пока всегда www: ru-хост не принимает английские базы."""
+    return TRADE_HOSTS["www"]
+
+
+def resolve_site_host(language: str = "ru") -> str:
+    """Хост сайта trade2 для открытия поиска в браузере по языку из настроек."""
+    lang = str(language or "").strip().lower()
+    if lang.startswith("en"):
+        return SITE_HOSTS["en"]
+    return SITE_HOSTS["ru"]
 
 
 def rate_limit_seconds(error: str) -> int:
@@ -77,10 +102,19 @@ def _response_rate_seconds(response, headers: dict) -> int:
     return 0
 
 
-def search_url(league: str, search_id: str) -> str:
+def search_url(
+    league: str,
+    search_id: str,
+    trade_host: str = DEFAULT_TRADE_HOST,
+    language: str | None = None,
+) -> str:
     if not league or not search_id:
         return ""
-    return SITE_URL.format(league=quote(str(league), safe=""), search_id=quote(str(search_id), safe=""))
+    if language is None:
+        host = resolve_trade_host(trade_host, "en")
+    else:
+        host = resolve_site_host(language)
+    return f"https://{host}/trade2/search/poe2/{quote(str(league), safe='')}/{quote(str(search_id), safe='')}"
 
 
 class RateLimiter:
@@ -144,12 +178,12 @@ class RateLimiter:
             with self._lock:
                 self._rules = rules
 
-    def wait(self) -> None:
+    def wait(self, concurrent: bool = False) -> None:
         while True:
             with self._lock:
                 now = self._clock()
                 wait_until = self._blocked_until
-                if self._last is not None:
+                if self._last is not None and not concurrent:
                     wait_until = max(wait_until, self._last + self.min_interval)
                 for max_hits, period, _penalty in self._rules:
                     recent = [t for t in self._times if now - t < period]
@@ -168,17 +202,23 @@ class TradeClient:
         self,
         session=None,
         league: str = "",
-        poesessid: str = "",
         limiter: RateLimiter | None = None,
         timeout: int = 15,
+        trade_host: str = DEFAULT_TRADE_HOST,
+        fetch_host: str = "",
+        fetch_workers: int = 2,
         sleep=time.sleep,
         clock=time.time,
     ) -> None:
         self.session = session or requests.Session()
         self.league = league or ""
-        self.poesessid = str(poesessid or "").strip()
         self.limiter = limiter or RateLimiter(sleep=sleep, clock=clock)
         self.timeout = timeout
+        self.trade_host = resolve_trade_host(trade_host, "en")
+        # Хост загрузки лотов: ru.pathofexile.com отдаёт названия и моды на русском,
+        # как на русской версии trade2; поиск при этом остаётся на www.
+        self.fetch_host = str(fetch_host or "").strip()
+        self.fetch_workers = max(1, int(fetch_workers or 1))
         self._sleep = sleep
         self.last_error = ""
 
@@ -186,13 +226,11 @@ class TradeClient:
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         if json_body:
             headers["Content-Type"] = "application/json"
-        if self.poesessid:
-            headers["Cookie"] = f"POESESSID={self.poesessid}"
         return headers
 
-    def _call(self, method: str, url: str, **kwargs):
+    def _call(self, method: str, url: str, concurrent: bool = False, **kwargs):
         for attempt in range(3):
-            self.limiter.wait()
+            self.limiter.wait(concurrent=concurrent)
             try:
                 if method == "POST":
                     response = self.session.post(url, headers=self._headers(True), timeout=self.timeout, **kwargs)
@@ -230,13 +268,20 @@ class TradeClient:
     def search(self, query: dict) -> dict | None:
         if not self.league or not isinstance(query, dict):
             return None
-        url = SEARCH_URL.format(league=quote(self.league, safe=""))
+        url = f"https://{self.trade_host}/api/trade2/search/poe2/{quote(self.league, safe='')}"
         data = self._call("POST", url, json={"query": query, "sort": {"price": "asc"}})
         if not isinstance(data, dict) or not data.get("id"):
             return None
         return data
 
-    def fetch(self, ids: list[str], query_id: str, chunk_size: int = 10) -> list[dict]:
+    def fetch(
+        self,
+        ids: list[str],
+        query_id: str,
+        chunk_size: int = 10,
+        concurrent: bool = False,
+        on_chunk=None,
+    ) -> list[dict]:
         if not ids or not query_id:
             return []
         clean: list[str] = []
@@ -247,15 +292,60 @@ class TradeClient:
         if not clean:
             return []
         size = max(1, int(chunk_size or 10))
-        out: list[dict] = []
-        for start in range(0, len(clean), size):
-            chunk = clean[start:start + size]
-            url = FETCH_URL.format(ids=",".join(chunk))
-            data = self._call("GET", url, params={"query": query_id})
+        chunks = [clean[start:start + size] for start in range(0, len(clean), size)]
+
+        def fetch_chunk(chunk: list[str], index: int, parallel: bool):
+            host = self.fetch_host or self.trade_host
+            url = f"https://{host}/api/trade2/fetch/{','.join(chunk)}"
+            data = self._call("GET", url, params={"query": query_id}, concurrent=parallel)
+            if (
+                data is None
+                and host != self.trade_host
+                and not str(self.last_error or "").startswith("rate_limited")
+            ):
+                fallback_url = f"https://{self.trade_host}/api/trade2/fetch/{','.join(chunk)}"
+                data = self._call("GET", fallback_url, params={"query": query_id}, concurrent=parallel)
             if not isinstance(data, dict):
-                break
+                return index, None
             result = data.get("result")
             if not isinstance(result, list):
+                return index, None
+            return index, [entry for entry in result if isinstance(entry, dict)]
+
+        if concurrent and len(chunks) > 1:
+            by_index: dict[int, list[dict]] = {}
+            with ThreadPoolExecutor(max_workers=min(self.fetch_workers, len(chunks))) as executor:
+                futures = {
+                    executor.submit(fetch_chunk, chunk, index, True): index
+                    for index, chunk in enumerate(chunks)
+                }
+                for future in as_completed(futures):
+                    try:
+                        index, rows = future.result()
+                    except Exception:
+                        continue
+                    if rows is None:
+                        continue
+                    by_index[index] = rows
+                    if on_chunk is not None:
+                        try:
+                            on_chunk(index, rows, len(chunks))
+                        except Exception:
+                            pass
+            out: list[dict] = []
+            for index in range(len(chunks)):
+                out.extend(by_index.get(index, []))
+            return out
+
+        out = []
+        for index, chunk in enumerate(chunks):
+            got_index, rows = fetch_chunk(chunk, index, False)
+            if rows is None:
                 break
-            out.extend(entry for entry in result if isinstance(entry, dict))
+            out.extend(rows)
+            if on_chunk is not None:
+                try:
+                    on_chunk(got_index, rows, len(chunks))
+                except Exception:
+                    pass
         return out

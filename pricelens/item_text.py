@@ -12,6 +12,10 @@ _HEADER_RE = re.compile(r"^\{(.*)\}$")
 _QUOTED_RE = re.compile(r'"([^"]*)"')
 _TIER_RE = re.compile(r"(?:Tier|Уровень|Ранг)\s*:\s*(\d+)", re.IGNORECASE)
 _ITEM_LEVEL_RE = re.compile(r"^(?:Item Level|Уровень предмета)\s*:\s*(\d+)\s*$", re.IGNORECASE)
+_USES_RE = re.compile(
+    r"(?:(?:осталось\s+зарядов|осталось\s+использований)\s*[-–—:]?\s*(\d+)|(\d+)\s+uses?\s+remaining)",
+    re.IGNORECASE,
+)
 _QUALITY_RE = re.compile(r"^(?:Quality|Качество)\s*:\s*([+-]?\d+)", re.IGNORECASE)
 _TAG_SUFFIX_RE = re.compile(
     r"\s*\((?:implicit|enchant|crafted|fractured|desecrated|rune|sanctified|corrupted|неявное|зачарование|ремесленное|руна|рунический)\)\s*$",
@@ -214,6 +218,8 @@ class Item:
     chaos_damage: tuple[float, float] | None = None
     attacks_per_second: float | None = None
     crit_chance: float | None = None
+    # Количество оставшихся зарядов/использований плитки («Осталось зарядов - 10»).
+    uses_remaining: int | None = None
 
     @property
     def is_unique(self) -> bool:
@@ -268,11 +274,28 @@ def parse_mod_line(line: str) -> tuple[str, list[float]]:
     return cleaned, values
 
 
+def parse_uses_line(line: str) -> int | None:
+    """Количество оставшихся зарядов плитки из строки «Осталось зарядов - 10» / «10 uses remaining»."""
+    match = _USES_RE.search(str(line or ""))
+    if not match:
+        return None
+    raw = match.group(1) or match.group(2)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value >= 0 else None
+
+
 def _is_meta_line(line: str) -> bool:
     low = line.strip().lower()
     if not low:
         return True
     if low in _FLAG_LINES:
+        return True
+    if low.startswith("связаны") or low.startswith("связанное"):
+        return True
+    if low.rstrip(":").strip() in ("связано", "bonded"):
         return True
     return low.startswith(_META_PREFIXES)
 
@@ -328,6 +351,10 @@ def _parse_weapon_line(item: Item, line: str) -> None:
 
 
 def _consume_meta_line(item: Item, line: str) -> None:
+    uses = parse_uses_line(line)
+    if uses is not None:
+        item.uses_remaining = uses
+        return
     level = _ITEM_LEVEL_RE.match(line)
     if level:
         item.item_level = int(level.group(1))
@@ -545,7 +572,12 @@ def parse_item_text(text: str) -> Item | None:
                     if "corrupt" in low or "оскверн" in low:
                         item.corrupted = True
                     continue
-                _consume_meta_line(item, line)
+                if _is_meta_line(line):
+                    _consume_meta_line(item, line)
+                    continue
+                mod = _make_mod(line)
+                if mod is not None:
+                    item.mods.append(mod)
             continue
 
         for line in section:
@@ -560,4 +592,14 @@ def parse_item_text(text: str) -> Item | None:
             mod = _make_mod(line)
             if mod is not None:
                 item.mods.append(mod)
+    for mod in item.mods:
+        for line in mod.stat_lines():
+            uses = parse_uses_line(line.text)
+            if uses is None and line.raw:
+                uses = parse_uses_line(line.raw)
+            if uses is not None:
+                item.uses_remaining = uses
+                break
+        if item.uses_remaining is not None:
+            break
     return item

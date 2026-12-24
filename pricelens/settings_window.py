@@ -55,6 +55,17 @@ C_DARK = "#080d12"
 GITHUB_URL = "https://github.com/dzaruman/PriceLens"
 FALLBACK_LEAGUES = ("Standard", "Hardcore", "Early Access")
 GAME_LANGUAGE_OPTIONS = (("ru", "Русский"), ("en", "English"))
+REFRESH_INTERVAL_OPTIONS = (
+    (0, "вручную", 72),
+    (5, "5 мин", 54),
+    (10, "10 мин", 58),
+    (15, "15 мин", 58),
+    (30, "30 мин", 58),
+)
+LEAGUE_ROW_H = 26
+LEAGUE_SCROLL_ROW_H = 20
+LEAGUE_MAX_ROWS = 8
+LEAGUE_MAX_VISIBLE = 7
 
 
 def league_options(state: dict) -> list[tuple[str, str]]:
@@ -123,6 +134,8 @@ def format_fetched_at(fetched_at) -> str:
 def update_button_action(state: dict) -> tuple[str, str]:
     status = str(state.get("update_status") or "").strip()
     latest = str(state.get("latest_version") or "").strip()
+    if not state.get("updates_enabled", True):
+        return "Проверка обновлений выключена", "disabled"
     if state.get("update_busy"):
         return "Обновление…", "busy"
     if state.get("update_available") and latest:
@@ -303,6 +316,7 @@ class SettingsWindow:
         on_game_language_change=None,
         on_league_change=None,
         on_refresh_prices=None,
+        on_refresh_interval_change=None,
         on_check_updates=None,
         on_apply_update=None,
         on_toggle_updates=None,
@@ -322,6 +336,7 @@ class SettingsWindow:
         self._on_game_language_change = on_game_language_change
         self._on_league_change = on_league_change
         self._on_refresh_prices = on_refresh_prices
+        self._on_refresh_interval_change = on_refresh_interval_change
         self._on_check_updates = on_check_updates
         self._on_apply_update = on_apply_update
         self._on_toggle_updates = on_toggle_updates
@@ -347,8 +362,8 @@ class SettingsWindow:
         self._mouse_armed = False
         self._mouse_job = None
         self._message = ""
-        self._refreshing = False
         self._league_open = False
+        self._league_scroll = 0
         self._regions: list[tuple[float, float, float, float, object]] = []
         self._drag = None
         self._hover_regions = None
@@ -537,11 +552,17 @@ class SettingsWindow:
                 pass
 
     def _on_wheel(self, event) -> str:
+        try:
+            delta = int(getattr(event, "delta", 0))
+        except Exception:
+            delta = 0
+        if self._league_open and delta:
+            self._scroll_leagues(-1 if delta > 0 else 1)
+            return "break"
         text = self._changes_text
         if text is None:
             return "break"
         try:
-            delta = int(getattr(event, "delta", 0))
             if delta:
                 text.yview_scroll(-3 if delta > 0 else 3, "units")
         except Exception:
@@ -578,8 +599,8 @@ class SettingsWindow:
             self._recording_target,
             self._message,
             self._message_target,
-            self._refreshing,
             self._league_open,
+            self._league_scroll,
             tuple(league_options(state)),
             state.get("mode"),
             state.get("hotkey"),
@@ -593,6 +614,9 @@ class SettingsWindow:
             state.get("latest_version"),
             state.get("update_status"),
             state.get("update_busy"),
+            state.get("prices_busy"),
+            state.get("prices_message"),
+            state.get("prices_seq"),
         )
 
     def _draw_sidebar(self) -> None:
@@ -650,7 +674,8 @@ class SettingsWindow:
             key_label = "Нажмите кнопку…"
             key_family, key_size, key_weight, key_color = "Segoe UI", 10.5, "bold", C_GOLD_BRIGHT
         else:
-            kx0, kx1 = x1 - 132, x1
+            key_w = max(132, 30 + len(hotkey) * 9)
+            kx0, kx1 = x1 - key_w, x1
             key_label = hotkey
             key_family, key_size, key_weight, key_color = "Palatino Linotype", 12.5, "bold", C_TEXT
         ky0, ky1 = 110, 144
@@ -753,7 +778,8 @@ class SettingsWindow:
             mod_label = "Нажмите кнопку…"
             mod_family, mod_size, mod_weight, mod_color = "Segoe UI", 10.5, "bold", C_GOLD_BRIGHT
         else:
-            mx0, mx1 = x1 - 170, x1
+            mod_w = max(170, 30 + len(mod_hotkey) * 9)
+            mx0, mx1 = x1 - mod_w, x1
             mod_label = mod_hotkey
             mod_family, mod_size, mod_weight, mod_color = "Palatino Linotype", 12.5, "bold", C_TEXT
         my0, my1 = 272, 306
@@ -778,6 +804,61 @@ class SettingsWindow:
             weight=mod_weight,
         )
         self._region(mx0, my0, mx1, my1, lambda: self._toggle_recording("mod"))
+
+        self._line(x0, 320, x1, 320, C_SEP)
+        self._text(x0, 332, "Автообновление цен", "Segoe UI", 12.5, C_BODY)
+        self._text(
+            x0,
+            352,
+            "Как часто обновлять цены с poe.ninja",
+            "Segoe UI",
+            10,
+            C_MUTED,
+            width=225,
+        )
+        try:
+            current_interval = int(round(float(state.get("refresh_minutes", 10) or 0)))
+        except (TypeError, ValueError):
+            current_interval = 10
+        total_w = sum(width for _v, _l, width in REFRESH_INTERVAL_OPTIONS) + 4 * (
+            len(REFRESH_INTERVAL_OPTIONS) - 1
+        )
+        ix0 = x1 - total_w
+        for value, label, width in REFRESH_INTERVAL_OPTIONS:
+            bx1 = ix0 + width
+            active = value == current_interval
+            self._poly(
+                ix0,
+                366,
+                bx1,
+                394,
+                3,
+                fill="#1c170d" if active else C_DARK,
+                outline=C_GOLD_BRIGHT if active else C_CARD_LINE,
+                width=1.2 if active else 1.0,
+            )
+            self._text(
+                (ix0 + bx1) / 2.0,
+                380,
+                label,
+                "Segoe UI",
+                10,
+                C_GOLD_BRIGHT if active else C_BODY,
+                anchor="center",
+                weight="bold" if active else "normal",
+            )
+            self._region(ix0, 366, bx1, 394, lambda v=value: self._set_refresh_interval(v))
+            ix0 = bx1 + 4
+
+    def _set_refresh_interval(self, minutes: int) -> None:
+        if self._recording:
+            self._cancel_recording()
+        if self._on_refresh_interval_change is not None:
+            try:
+                self._on_refresh_interval_change(minutes)
+            except Exception:
+                pass
+        self._safe_render()
 
     def _draw_toggle(self, x0, y0, on: bool, callback) -> None:
         w, h = 40, 19
@@ -805,6 +886,7 @@ class SettingsWindow:
     def _set_game_language(self, language: str) -> None:
         if self._recording:
             self._cancel_recording()
+        self._message = ""
         if self._on_game_language_change is not None:
             try:
                 self._on_game_language_change(language)
@@ -894,9 +976,12 @@ class SettingsWindow:
         callback = self._on_mod_hotkey_change if target == "mod" else self._on_hotkey_change
         if spec and callback is not None:
             try:
-                callback(spec)
+                result = callback(spec)
             except Exception:
-                pass
+                result = None
+            if result is False:
+                self._message = "Эта клавиша уже назначена для другого действия"
+                self._message_target = target
         self._safe_render()
 
     def _on_key(self, event):
@@ -950,10 +1035,14 @@ class SettingsWindow:
         self._info_row(246, "Автообновление", interval_text(state.get("refresh_minutes", 10)))
         self._info_row(294, "Источник цен", "poe.ninja")
 
-        label = "Обновляю…" if self._refreshing else "Обновить цены сейчас"
+        busy = bool(state.get("prices_busy"))
+        message = str(state.get("prices_message") or "").strip()
+        label = "Обновляю…" if busy else "Обновить цены сейчас"
         self._button(175, 352, 357, 384, label, self._refresh_prices)
-        if self._refreshing:
+        if busy:
             self._text(175, 398, "Запрос отправлен — цены обновятся в фоне", "Segoe UI", 10, C_GOLD_BRIGHT)
+        elif message:
+            self._text(175, 398, message, "Segoe UI", 10, C_GOLD_BRIGHT, width=408)
         else:
             self._text(175, 398, "Курс и время появятся после ответа poe.ninja", "Segoe UI", 10, C_MUTED)
         if self._league_open:
@@ -997,18 +1086,59 @@ class SettingsWindow:
         self._region(fx0, y0, x1, y1, self._toggle_league)
         self._line(x0, y1, x1, y1, C_SEP)
 
+    def _league_window(self, state: dict) -> tuple[list[tuple[str, str]], int, int, int]:
+        """Видимая часть списка лиг: options, scroll, visible, total."""
+        options = league_options(state)
+        total = len(options)
+        scrollable = total > LEAGUE_MAX_ROWS
+        visible = LEAGUE_MAX_VISIBLE if scrollable else total
+        max_scroll = max(0, total - visible)
+        scroll = max(0, min(int(self._league_scroll or 0), max_scroll))
+        self._league_scroll = scroll
+        return options, scroll, visible, total
+
     def _draw_league_dropdown(self, state: dict) -> None:
         x0, x1 = 175, 583
         fx0 = x1 - 268
-        options = league_options(state)
+        options, scroll, visible, total = self._league_window(state)
         current = state.get("league")
-        row_h = 26
+        scrollable = total > LEAGUE_MAX_ROWS
         top = 184
-        bottom = top + len(options) * row_h + 4
+        arrow_h = LEAGUE_SCROLL_ROW_H if scrollable else 0
+        rows_top = top + arrow_h + 2
+        rows_h = visible * LEAGUE_ROW_H
+        bottom = rows_top + rows_h + (arrow_h + 2 if scrollable else 0) + 2
         self._poly(fx0 - 2, top, x1 + 2, bottom, 3, fill=C_CARD, outline=C_GOLD_BRIGHT, width=1.2)
-        for index, (league_id, label) in enumerate(options):
-            ry0 = top + 2 + index * row_h
-            ry1 = ry0 + row_h
+        if scrollable:
+            max_scroll = max(0, total - visible)
+            up_color = C_GOLD_BRIGHT if scroll > 0 else C_MUTED
+            down_color = C_GOLD_BRIGHT if scroll < max_scroll else C_MUTED
+            self._text(
+                (fx0 + x1) / 2.0,
+                top + arrow_h / 2.0 + 1,
+                "▴",
+                "Segoe UI",
+                10,
+                up_color,
+                anchor="center",
+            )
+            if scroll > 0:
+                self._region(fx0, top, x1, top + arrow_h, lambda: self._scroll_leagues(-1))
+            down_y = rows_top + rows_h + 1
+            self._text(
+                (fx0 + x1) / 2.0,
+                down_y + arrow_h / 2.0,
+                "▾",
+                "Segoe UI",
+                10,
+                down_color,
+                anchor="center",
+            )
+            if scroll < max_scroll:
+                self._region(fx0, down_y, x1, down_y + arrow_h, lambda: self._scroll_leagues(1))
+        for index, (league_id, label) in enumerate(options[scroll:scroll + visible]):
+            ry0 = rows_top + index * LEAGUE_ROW_H
+            ry1 = ry0 + LEAGUE_ROW_H
             active = league_id == current
             if active:
                 self._diamond(fx0 + 8, (ry0 + ry1) / 2.0, 2.6, fill=C_GOLD_BRIGHT)
@@ -1025,10 +1155,21 @@ class SettingsWindow:
             )
             self._region(fx0, ry0, x1, ry1, lambda lid=league_id: self._choose_league(lid))
 
+    def _scroll_leagues(self, delta: int) -> None:
+        state = self._state()
+        _options, scroll, visible, total = self._league_window(state)
+        max_scroll = max(0, total - visible)
+        new_scroll = max(0, min(max_scroll, scroll + delta))
+        if new_scroll != self._league_scroll:
+            self._league_scroll = new_scroll
+            self._safe_render()
+
     def _toggle_league(self) -> None:
         if self._recording:
             self._cancel_recording()
         self._league_open = not self._league_open
+        if self._league_open:
+            self._league_scroll = 0
         self._safe_render()
 
     def _choose_league(self, league_id: str) -> None:
@@ -1045,22 +1186,14 @@ class SettingsWindow:
         self._safe_render()
 
     def _refresh_prices(self) -> None:
-        if self._refreshing:
+        state = self._state()
+        if state.get("prices_busy"):
             return
-        self._refreshing = True
-        self._safe_render()
         if self._on_refresh_prices is not None:
             try:
                 self._on_refresh_prices()
             except Exception:
                 pass
-        try:
-            self.window.after(4000, self._finish_refresh)
-        except Exception:
-            self._refreshing = False
-
-    def _finish_refresh(self) -> None:
-        self._refreshing = False
         self._safe_render()
 
     def _update_button_action(self, state: dict):
@@ -1103,7 +1236,7 @@ class SettingsWindow:
         self._text(
             x0,
             314,
-            "Применится после перезапуска",
+            "Применяется сразу",
             "Segoe UI",
             10,
             C_MUTED,
@@ -1156,7 +1289,22 @@ class SettingsWindow:
             cursor="arrow",
             font=self._font("Segoe UI", 10.5),
         )
-        text.pack(fill="both", expand=True)
+        scrollbar = tk.Scrollbar(
+            frame,
+            orient="vertical",
+            command=text.yview,
+            width=max(4, self._p(8)),
+            bd=0,
+            highlightthickness=0,
+            relief="flat",
+            elementborderwidth=0,
+            bg=C_CARD_LINE,
+            troughcolor=C_CARD,
+            activebackground=C_GOLD,
+        )
+        text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
         text.tag_configure(
             "version",
             font=self._font("Palatino Linotype", 13, "bold"),

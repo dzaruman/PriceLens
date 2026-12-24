@@ -30,7 +30,6 @@ DEFAULTS = {
     "scan_hotkey": "Ctrl+F",
     "mod_scan_hotkey": "Ctrl+Alt+F",
     "trade_cache_minutes": 10,
-    "trade_poesessid": "",
     "debug": False,
     "update_enabled": True,
     "update_repo": "dzaruman/PriceLens",
@@ -64,7 +63,10 @@ def load_config(path: str | Path) -> dict:
         return copy.deepcopy(DEFAULTS)
     if not isinstance(data, dict):
         return copy.deepcopy(DEFAULTS)
-    return {**copy.deepcopy(DEFAULTS), **data}
+    merged = {**copy.deepcopy(DEFAULTS), **data}
+    # Авторизация trade2 по POESESSID удалена — не храним старый сессионный cookie.
+    merged.pop("trade_poesessid", None)
+    return merged
 
 
 def save_config(path: str | Path, data: dict) -> bool:

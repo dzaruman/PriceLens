@@ -1,3 +1,4 @@
+import threading
 import time
 
 from pricelens import trade_client as tc
@@ -31,7 +32,7 @@ class FakeSession:
 
 def test_search_sends_query_and_sort_and_parses_response():
     session = FakeSession([FakeResponse(200, {"id": "abc", "total": 7, "result": ["1", "2"]})])
-    client = tc.TradeClient(session=session, league="Conquerors of Wraeclast", poesessid="secret")
+    client = tc.TradeClient(session=session, league="Conquerors of Wraeclast")
     query = {"status": {"option": "online"}, "name": "The Eternal Spark"}
     data = client.search(query)
     assert data["id"] == "abc"
@@ -40,11 +41,11 @@ def test_search_sends_query_and_sort_and_parses_response():
     assert call["method"] == "POST"
     assert call["url"] == "https://www.pathofexile.com/api/trade2/search/poe2/Conquerors%20of%20Wraeclast"
     assert call["json"] == {"query": query, "sort": {"price": "asc"}}
-    assert "POESESSID=secret" in call["headers"]["Cookie"]
+    assert "Cookie" not in call["headers"]
     assert call["headers"]["User-Agent"] == tc.USER_AGENT
 
 
-def test_search_does_not_send_empty_poesessid_cookie():
+def test_search_does_not_send_session_cookie():
     session = FakeSession([FakeResponse(200, {"id": "abc"})])
     client = tc.TradeClient(session=session, league="Standard")
     client.search({"status": {"option": "online"}})
@@ -73,6 +74,55 @@ def test_fetch_splits_more_than_ten_ids_into_chunks():
     assert rows == [{"id": "1"}, {"id": "11"}]
     assert session.calls[0]["url"].endswith("/fetch/1,2,3,4,5,6,7,8,9,10")
     assert session.calls[1]["url"].endswith("/fetch/11,12,13,14,15,16,17,18,19,20")
+
+
+def test_trade_client_always_uses_www_host_with_english_query_names():
+    session = FakeSession([FakeResponse(200, {"id": "abc", "total": 1, "result": []})])
+    client = tc.TradeClient(session=session, league="Standard", trade_host="ru.pathofexile.com")
+    client.search({"status": {"option": "online"}})
+    assert session.calls[0]["url"] == "https://www.pathofexile.com/api/trade2/search/poe2/Standard"
+    assert tc.resolve_trade_host("auto", "ru") == "www.pathofexile.com"
+    assert tc.resolve_trade_host("ru", "ru") == "www.pathofexile.com"
+    assert tc.search_url("Standard", "abc", "ru.pathofexile.com") == (
+        "https://www.pathofexile.com/trade2/search/poe2/Standard/abc"
+    )
+    assert tc.resolve_site_host("ru") == "ru.pathofexile.com"
+    assert tc.resolve_site_host("en") == "www.pathofexile.com"
+    assert tc.search_url("Standard", "abc", language="ru") == (
+        "https://ru.pathofexile.com/trade2/search/poe2/Standard/abc"
+    )
+    assert tc.search_url("Standard", "abc", language="en") == (
+        "https://www.pathofexile.com/trade2/search/poe2/Standard/abc"
+    )
+
+
+class BarrierSession:
+    def __init__(self, barrier):
+        self.barrier = barrier
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append(url)
+        self.barrier.wait(timeout=1.0)
+        chunk = url.rsplit("/", 1)[-1].split(",")
+        return FakeResponse(200, {"result": [{"id": chunk[0]}]})
+
+
+def test_fetch_runs_chunks_concurrently_and_reports_progress():
+    barrier = threading.Barrier(2)
+    session = BarrierSession(barrier)
+    client = tc.TradeClient(session=session, league="Standard")
+    ids = [str(index) for index in range(1, 21)]
+    progress = []
+    rows = client.fetch(
+        ids,
+        "qid",
+        concurrent=True,
+        on_chunk=lambda index, result, count: progress.append((index, [row["id"] for row in result], count)),
+    )
+    assert rows == [{"id": "1"}, {"id": "11"}]
+    assert sorted(progress) == [(0, ["1"], 2), (1, ["11"], 2)]
+    assert len(session.calls) == 2
 
 
 def test_search_retries_on_429_using_retry_after():

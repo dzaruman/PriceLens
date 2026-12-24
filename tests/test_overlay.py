@@ -9,6 +9,7 @@ from pricelens.overlay import (
     SHADOW_PAD,
     _premultiply,
     compute_cursor_position,
+    compute_cursor_position_outside_inventory,
     compute_position,
     footer_row_color,
     format_label,
@@ -72,6 +73,20 @@ def test_cursor_position_clamps_to_monitor_edges():
 
 def test_cursor_position_on_left_monitor_negative_coords():
     assert compute_cursor_position((-1000, 600), (180, 50), (-1920, 209, 1920, 1080)) == (-1198, 620)
+
+
+def test_mod_menu_position_shifts_left_of_inventory_when_cursor_over_inventory():
+    # Инвентарь PoE 2 на 2560x1440 начинается примерно на x=1696.
+    x, y = compute_cursor_position_outside_inventory((2000, 600), (500, 700), (0, 0, 2560, 1440))
+    assert x == 1184
+    assert x + 500 == 1684
+    # Окно поднимается на 25% высоты экрана: 600 + 20 - 360 = 260.
+    assert y == 260
+
+
+def test_mod_menu_position_keeps_left_of_cursor_outside_inventory():
+    assert compute_cursor_position_outside_inventory((900, 300), (500, 700), (0, 0, 2560, 1440)) == (382, 0)
+    assert compute_cursor_position_outside_inventory((100, 600), (500, 700), (0, 0, 1920, 1080)) == (118, 350)
 
 
 def test_render_panel_has_reference_style_and_respects_scale():

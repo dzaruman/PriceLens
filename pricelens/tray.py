@@ -1,11 +1,7 @@
 import threading
 from pathlib import Path
 
-from pricelens.version import __version__, display_version
-
-GGG_DISCLAIMER = (
-    "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
-)
+from pricelens.version import display_version
 
 
 def _load_image(icon_path):
@@ -28,34 +24,6 @@ def tooltip_text(version: str, update_version: str | None = None) -> str:
     return base
 
 
-def about_text(version: str | None = None) -> str:
-    version = version or display_version()
-    return (
-        f"PriceLens v{version}\n\n"
-        "Подсказка цен для Path of Exile 2.\n"
-        "Цены и курсы: poe.ninja.\n\n"
-        f"{GGG_DISCLAIMER}\n\n"
-        "https://github.com/dzaruman/PriceLens"
-    )
-
-
-def show_about(version: str | None = None) -> None:
-    try:
-        import ctypes
-
-        version = version or display_version()
-        MB_ICONINFORMATION = 0x40
-        MB_TOPMOST = 0x40000
-        ctypes.windll.user32.MessageBoxW(
-            0,
-            about_text(version),
-            f"О программе PriceLens v{version}",
-            MB_ICONINFORMATION | MB_TOPMOST,
-        )
-    except Exception:
-        pass
-
-
 class Tray:
     def __init__(
         self,
@@ -63,17 +31,17 @@ class Tray:
         on_quit,
         on_check_updates=None,
         on_apply_update=None,
-        on_about=None,
         on_refresh_prices=None,
         on_open_settings=None,
+        is_updates_enabled=None,
     ) -> None:
         self._icon_path = Path(icon_path)
         self._on_quit = on_quit
         self._on_check_updates = on_check_updates
         self._on_apply_update = on_apply_update
-        self._on_about = on_about
         self._on_refresh_prices = on_refresh_prices
         self._on_open_settings = on_open_settings
+        self._is_updates_enabled = is_updates_enabled
         self._icon = None
         self._thread = None
         self._update_version: str | None = None
@@ -95,11 +63,21 @@ class Tray:
         if self._on_apply_update is not None:
             self._on_apply_update()
 
-    def _about(self, icon=None, item=None) -> None:
-        if self._on_about is not None:
-            self._on_about()
+    def _updates_enabled(self) -> bool:
+        if self._is_updates_enabled is None:
+            return True
+        try:
+            return bool(self._is_updates_enabled())
+        except Exception:
+            return True
+
+    def _update_action(self, icon=None, item=None) -> None:
+        if self._busy:
+            return
+        if self._update_version:
+            self._apply()
         else:
-            threading.Thread(target=show_about, daemon=True).start()
+            self._check()
 
     def _refresh_prices(self, icon=None, item=None) -> None:
         if self._on_refresh_prices is not None:
@@ -109,35 +87,24 @@ class Tray:
         if self._on_open_settings is not None:
             self._on_open_settings()
 
-    def _apply_text(self, item=None) -> str:
+    def _update_text(self, item=None) -> str:
         if self._busy:
-            return "Обновление…"
+            return "Обновление…" if self._update_version else "Проверка обновлений…"
         if self._update_version:
-            return f"Обновить до v{self._update_version} и перезапустить"
-        return "Обновить и перезапустить"
-
-    def _check_text(self, item=None) -> str:
-        return "Проверка обновлений…" if self._busy else "Проверить обновления"
+            return "Обновить"
+        return "Проверить обновления"
 
     def _make_menu(self):
         import pystray
 
         items = []
-        if self._on_apply_update is not None:
+        if self._on_check_updates is not None or self._on_apply_update is not None:
             items.append(
                 pystray.MenuItem(
-                    self._apply_text,
-                    self._apply,
-                    visible=lambda item: bool(self._update_version),
+                    self._update_text,
+                    self._update_action,
                     enabled=lambda item: not self._busy,
-                )
-            )
-        if self._on_check_updates is not None:
-            items.append(
-                pystray.MenuItem(
-                    self._check_text,
-                    self._check,
-                    enabled=lambda item: not self._busy,
+                    visible=lambda item: self._updates_enabled() and self._has_update_action(),
                 )
             )
         if self._on_refresh_prices is not None:
@@ -148,16 +115,20 @@ class Tray:
                     lambda item: self._status_text,
                     None,
                     enabled=False,
-                    visible=lambda item: bool(self._status_text),
+                    visible=lambda item: bool(self._status_text) and self._updates_enabled(),
                 )
             )
         if self._on_open_settings is not None:
-            items.append(pystray.MenuItem("Настройки…", self._open_settings))
+            items.append(pystray.MenuItem("Настройки…", self._open_settings, default=True))
         if items:
             items.append(pystray.Menu.SEPARATOR)
-        items.append(pystray.MenuItem("О программе", self._about))
         items.append(pystray.MenuItem("Выход", self._quit))
         return pystray.Menu(*items)
+
+    def _has_update_action(self) -> bool:
+        if self._update_version:
+            return self._on_apply_update is not None
+        return self._on_check_updates is not None
 
     def _refresh_icon(self) -> None:
         icon = self._icon

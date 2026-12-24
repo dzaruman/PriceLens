@@ -1,6 +1,6 @@
 from PIL import Image
 
-from pricelens.tray import Tray, _load_image, about_text, tooltip_text
+from pricelens.tray import Tray, _load_image, tooltip_text
 
 
 class FakeIcon:
@@ -60,15 +60,16 @@ def test_set_update_state_updates_icon_title_and_menu(tmp_path):
     assert fake.title == tooltip_text(display_version(), "0.2.0")
     assert "доступно обновление v0.2.0" in fake.title
     assert fake.menu_updates == 1
-    assert tray._apply_text() == "Обновление…"
+    assert tray._update_text() == "Обновление…"
     tray.set_update_state("0.2.0", "", busy=False)
-    assert tray._apply_text() == "Обновить до v0.2.0 и перезапустить"
+    assert tray._update_text() == "Обновить"
     tray.set_update_state(None, "", busy=False)
     assert fake.title == tooltip_text(display_version())
     assert "доступно" not in fake.title
+    assert tray._update_text() == "Проверить обновления"
 
 
-def test_menu_has_update_and_check_actions(tmp_path):
+def test_single_update_item_switches_from_check_to_apply(tmp_path):
     import pystray
 
     calls = []
@@ -77,39 +78,35 @@ def test_menu_has_update_and_check_actions(tmp_path):
         lambda: calls.append("quit"),
         on_check_updates=lambda: calls.append("check"),
         on_apply_update=lambda: calls.append("apply"),
-        on_about=lambda: calls.append("about"),
         on_refresh_prices=lambda: calls.append("prices"),
+        on_open_settings=lambda: calls.append("settings"),
     )
-    tray.set_update_state("0.2.0", "", busy=False)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
     texts = [item.text for item in items]
-    assert texts[0] == "Обновить до v0.2.0 и перезапустить"
-    assert items[0].visible and items[0].enabled
-    assert "Проверить обновления" in texts
+    assert texts[0] == "Проверить обновления"
+    assert items[0].enabled
     assert "Обновить цены сейчас" in texts
-    assert "О программе" in texts
+    assert "Настройки…" in texts
+    assert "О программе" not in texts
     assert texts[-1] == "Выход"
-    tray._apply()
-    tray._check()
-    tray._about()
+    items[0](None)
     tray._refresh_prices()
-    assert calls == ["apply", "check", "about", "prices"]
+    tray._open_settings()
+    assert calls == ["check", "prices", "settings"]
+
+    tray.set_update_state("0.2.0", "", busy=False)
+    items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
+    assert items[0].text == "Обновить"
+    items[0](None)
+    assert calls[-1] == "apply"
 
     tray.set_update_state("0.2.0", "", busy=True)
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
     assert items[0].text == "Обновление…"
     assert not items[0].enabled
-    assert not items[1].enabled
 
 
-def test_about_text_contains_version_and_repo():
-    text = about_text("0.1.22")
-    assert "PriceLens v0.1.22" in text
-    assert "https://github.com/dzaruman/PriceLens" in text
-    assert "isn't affiliated with or endorsed by Grinding Gear Games" in text
-
-
-def test_menu_has_settings_item(tmp_path):
+def test_menu_has_settings_item_as_default(tmp_path):
     calls = []
     tray = Tray(
         tmp_path / "missing.png",
@@ -119,6 +116,7 @@ def test_menu_has_settings_item(tmp_path):
     items = [item for item in tray._make_menu().items if item.text]
     settings = [item for item in items if item.text == "Настройки…"]
     assert len(settings) == 1
+    assert settings[0].default
     settings[0](None)
     assert calls == ["settings"]
 
@@ -127,3 +125,19 @@ def test_settings_item_hidden_without_callback(tmp_path):
     tray = Tray(tmp_path / "missing.png", lambda: None)
     texts = [item.text for item in tray._make_menu().items if item.text]
     assert "Настройки…" not in texts
+
+
+def test_update_items_hidden_when_updates_disabled(tmp_path):
+    import pystray
+
+    tray = Tray(
+        tmp_path / "missing.png",
+        lambda: None,
+        on_check_updates=lambda: None,
+        on_apply_update=lambda: None,
+        is_updates_enabled=lambda: False,
+    )
+    tray.set_update_state("0.2.0", "Проверка обновлений…", busy=False)
+    items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
+    assert not items[0].visible
+    assert "Проверить обновления" != items[0].text

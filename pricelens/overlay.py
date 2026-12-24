@@ -351,6 +351,43 @@ def compute_cursor_position(
     return int(x), int(y)
 
 
+# Панель инвентаря/сундука в PoE 2 прижата к правому краю экрана и занимает
+# примерно 60% его высоты по ширине.
+INVENTORY_PANEL_HEIGHT_FRAC = 0.6
+INVENTORY_PANEL_GAP = 12
+# Окно прайс-чека модов поднимается на 25% высоты экрана выше курсора.
+MOD_MENU_VERTICAL_SHIFT_FRAC = 0.25
+
+
+def compute_inventory_left(screen: tuple[int, int, int, int]) -> int:
+    sx, _sy, sw, sh = screen
+    return int(round(sx + sw - sh * INVENTORY_PANEL_HEIGHT_FRAC))
+
+
+def compute_cursor_position_outside_inventory(
+    cursor: tuple[int, int],
+    size: tuple[int, int],
+    screen: tuple[int, int, int, int],
+    offset: tuple[int, int] = (18, 20),
+) -> tuple[int, int]:
+    """Позиция окна слева от курсора, не поверх правой панели инвентаря,
+    и на 25% высоты экрана выше курсора."""
+    cx, cy = cursor
+    w, h = size
+    sx, sy, sw, sh = screen
+    ox, oy = offset
+    x = cx - w - ox
+    if x < sx + ox:
+        x = cx + ox
+    inventory_left = compute_inventory_left(screen)
+    if cx >= inventory_left:
+        x = min(x, inventory_left - w - INVENTORY_PANEL_GAP)
+    x = max(sx, min(x, sx + sw - w))
+    y = cy + oy - int(round(sh * MOD_MENU_VERTICAL_SHIFT_FRAC))
+    y = max(sy, min(y, sy + sh - h))
+    return int(x), int(y)
+
+
 def compute_position(
     anchor: tuple[int, int, int, int],
     size: tuple[int, int],

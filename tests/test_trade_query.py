@@ -73,6 +73,7 @@ BASE_TYPES = BaseTypes(
                 "Золотое кольцо": "Gold Ring",
                 "Изысканные перчатки": "Ornate Gauntlets",
                 "Crystal Focus": "Crystal Focus",
+                "Плитка Экспедиции": "Expedition Tablet",
             }
         },
         "uniques": {"ru": {"Суставчатая смерть": "Death Articulated"}},
@@ -384,3 +385,180 @@ def test_build_query_plans_base_toggle_off_for_unique_uses_rarity_only():
     assert "name" not in plans[0].query
     assert "type" not in plans[0].query
     assert plans[0].query["filters"]["type_filters"]["filters"]["rarity"]["option"] == "unique"
+
+
+def test_build_query_plans_adds_item_category_filter_for_rare():
+    from pricelens.trade_query import resolve_category
+
+    item = parse_item_text(RARE_RU)
+    assert resolve_category(item) == "accessory.ring"
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru")
+    assert plans
+    filters = plans[0].query["filters"]["type_filters"]["filters"]
+    assert filters["category"] == {"option": "accessory.ring"}
+    assert plans[0].query["status"] == {"option": "securable"}
+
+
+def test_build_query_plans_keeps_category_when_base_search_disabled():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": False})
+    assert plans
+    for plan in plans:
+        assert "type" not in plan.query
+        filters = plan.query["filters"]["type_filters"]["filters"]
+        assert filters["category"] == {"option": "accessory.ring"}
+        assert filters["rarity"]["option"] == "rare"
+
+
+def test_build_query_plans_gloves_category_even_without_base():
+    item = parse_item_text(
+        "Класс предмета: Перчатки\nРедкость: Редкий\nУнылый хват\nИзысканные перчатки\n"
+        "--------\nУровень предмета: 80\n--------\n+96 к максимуму здоровья\n"
+    )
+    plans = build_query_plans(
+        item, MOD_STATS, BASE_TYPES, "ru", selected_stat_ids=set(), meta={"base": False}
+    )
+    assert plans
+    filters = plans[0].query["filters"]["type_filters"]["filters"]
+    assert filters["category"] == {"option": "armour.gloves"}
+
+
+def test_build_query_plans_searches_instant_buyout_only():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": False})
+    assert plans
+    assert all(plan.query["status"] == {"option": "securable"} for plan in plans)
+
+
+def test_resolve_category_english_and_unknown():
+    from pricelens.trade_query import resolve_category
+
+    gloves = parse_item_text("Item Class: Gloves\nRarity: Rare\nFoo\nOrnate Gauntlets\n")
+    assert gloves is not None and resolve_category(gloves) == "armour.gloves"
+    unknown = parse_item_text("Item Class: Something Strange\nRarity: Rare\nFoo\nBar\n")
+    assert unknown is not None and resolve_category(unknown) is None
+
+
+TABLET_RU = """Класс предмета: Плитки
+Редкость: Редкий
+Фантастический эдикт
+Плитка Экспедиции
+--------
+Уровень предмета: 82
+--------
+Добавляет калгууранскую экспедицию на карту
+Осталось зарядов - 10
+--------
+"""
+
+
+def test_build_query_plans_for_tablet_keeps_remaining_uses_filter():
+    from pricelens.trade_query import TABLET_USES_STAT_ID
+
+    item = parse_item_text(TABLET_RU)
+    assert item is not None and item.uses_remaining == 10
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_filters=[])
+    assert [plan.name for plan in plans] == ["base"]
+    query = plans[0].query
+    assert query["type"] == "Expedition Tablet"
+    assert query["filters"]["type_filters"]["filters"]["category"] == {"option": "map.tablet"}
+    assert query["stats"] == [
+        {
+            "type": "and",
+            "filters": [
+                {
+                    "id": TABLET_USES_STAT_ID,
+                    "disabled": False,
+                    "value": {"min": 10, "max": 10},
+                }
+            ],
+        }
+    ]
+
+
+def test_build_query_plans_for_tablet_english_uses_remaining():
+    item = parse_item_text(
+        "Item Class: Tablets\n"
+        "Rarity: Rare\n"
+        "Mythic Liturgy\n"
+        "Expedition Tablet\n"
+        "--------\n"
+        "Item Level: 82\n"
+        "--------\n"
+        "Adds a Kalguuran Expedition to a Map\n"
+        "7 uses remaining\n"
+    )
+    assert item is not None and item.uses_remaining == 7
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "en", selected_filters=[])
+    assert [plan.name for plan in plans] == ["base"]
+    usage = plans[0].query["stats"][-1]["filters"][0]
+    assert usage == {
+        "id": "pseudo.pseudo_number_of_uses_remaining",
+        "disabled": False,
+        "value": {"min": 7, "max": 7},
+    }
+
+
+def test_build_query_plans_for_tablet_always_searches_selected_base():
+    item = parse_item_text(TABLET_RU)
+    assert item is not None
+    for meta in ({"base": False}, {"base": True}, {"rarity": "rare", "base": False}):
+        plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_filters=[], meta=meta)
+        assert plans
+        assert all(plan.query.get("type") == "Expedition Tablet" for plan in plans)
+
+
+def test_build_query_plans_without_tablet_uses_has_no_usage_filter():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru")
+    assert not any("uses" in plan.name for plan in plans)
+    assert not any("pseudo_number_of_uses_remaining" in str(plan.query) for plan in plans)
+
+
+def test_build_query_plans_tablet_uses_selected_charges_filter_once():
+    from pricelens.trade_query import TABLET_USES_STAT_ID
+
+    item = parse_item_text(TABLET_RU)
+    assert item is not None
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_filters=[
+            {
+                "stat_id": TABLET_USES_STAT_ID,
+                "stat_ids": [TABLET_USES_STAT_ID],
+                "min": 10.0,
+                "max": 10.0,
+            }
+        ],
+        meta={"tablet": True, "base": False, "rarity": "rare", "corrupted": False},
+    )
+    assert [plan.name for plan in plans] == ["all_mods", "mods_presence"]
+    for plan in plans:
+        query = plan.query
+        assert query["type"] == "Expedition Tablet"
+        usage_entries = [
+            entry
+            for group in query["stats"]
+            for entry in group.get("filters", [])
+            if entry.get("id") == TABLET_USES_STAT_ID
+        ]
+        assert len(usage_entries) == 1
+
+
+def test_build_query_plans_tablet_ui_manages_unchecked_charges_filter():
+    item = parse_item_text(TABLET_RU)
+    assert item is not None
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_filters=[],
+        meta={"tablet": True, "base": False, "rarity": "rare", "corrupted": False},
+    )
+    assert plans
+    assert all("stats" not in plan.query for plan in plans)
+    assert all(plan.query.get("type") == "Expedition Tablet" for plan in plans)

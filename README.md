@@ -73,7 +73,6 @@
 | `scan_hotkey` | `"Ctrl+F"` | Клавиша/комбинация/кнопка мыши для сканирования |
 | `mod_scan_hotkey` | `"Ctrl+Alt+F"` | Клавиша для прайс-чека предметов с модами (trade2) |
 | `trade_cache_minutes` | `10` | Сколько минут кэшировать оценку предмета с модами |
-| `trade_poesessid` | `""` | Необязательная cookie POESESSID для trade2 (не логируется) |
 | `league` | `"Conquerors of Wraeclast"` | Лига poe.ninja (выбирается в настройках на вкладке «Цены») |
 | `refresh_minutes` | `10` | Интервал автообновления цен, мин |
 | `update_enabled` | `true` | Проверять обновления приложения |

@@ -161,33 +161,44 @@ class ModStats:
                 ordered.append(stat_id)
         return tuple(ordered)
 
+    def _language_order(self, language: str) -> list[str]:
+        primary = _lang_code(language)
+        order = [primary]
+        for code in ("ru", "en"):
+            if code != primary and code in self._by_lang:
+                order.append(code)
+        return order
+
     def lookup(self, text: str, language: str = "ru") -> list[StatMatch]:
         key = normalize_mod_text(text)
         if not key:
             return []
-        index = self._by_lang.get(_lang_code(language), {})
-        candidates = index.get(key) or []
-        out: list[StatMatch] = []
-        for entry, ids in candidates:
-            all_ids = self._ordered_ids(ids)
-            for kind in _KIND_ORDER:
-                stat_id = ids.get(kind)
-                if stat_id:
-                    try:
-                        better = int(entry.get("better", 1))
-                    except (TypeError, ValueError):
-                        better = 1
-                    out.append(
-                        StatMatch(
-                            stat_id=stat_id,
-                            kind=kind,
-                            better=better,
-                            placeholders=key.count("#"),
-                            ref_id=str(entry.get("id") or ""),
-                            all_ids=all_ids,
+        for lang in self._language_order(language):
+            index = self._by_lang.get(lang, {})
+            candidates = index.get(key) or []
+            out: list[StatMatch] = []
+            for entry, ids in candidates:
+                all_ids = self._ordered_ids(ids)
+                for kind in _KIND_ORDER:
+                    stat_id = ids.get(kind)
+                    if stat_id:
+                        try:
+                            better = int(entry.get("better", 1))
+                        except (TypeError, ValueError):
+                            better = 1
+                        out.append(
+                            StatMatch(
+                                stat_id=stat_id,
+                                kind=kind,
+                                better=better,
+                                placeholders=key.count("#"),
+                                ref_id=str(entry.get("id") or ""),
+                                all_ids=all_ids,
+                            )
                         )
-                    )
-        return out
+            if out:
+                return out
+        return []
 
     def match(
         self,
@@ -219,37 +230,37 @@ class ModStats:
         key = normalize_mod_text(text)
         if not key:
             return None
-        lang = _lang_code(language)
-        override = None
-        if weapon:
-            override = self._weapon_text_ids.get(lang, {}).get(key, {}).get(kind)
-        if not override:
-            override = self._text_ids.get(lang, {}).get(key, {}).get(kind)
-        if override:
-            return StatMatch(
-                stat_id=override,
-                kind=kind,
-                better=1,
-                placeholders=key.count("#"),
-                ref_id=key,
-                all_ids=(override,),
-            )
-        for entry, ids in self._by_lang.get(_lang_code(language), {}).get(key) or []:
-            stat_id = ids.get(kind)
-            if not stat_id:
-                continue
-            try:
-                better = int(entry.get("better", 1))
-            except (TypeError, ValueError):
-                better = 1
-            return StatMatch(
-                stat_id=stat_id,
-                kind=kind,
-                better=better,
-                placeholders=key.count("#"),
-                ref_id=str(entry.get("id") or ""),
-                all_ids=self._ordered_ids(ids),
-            )
+        for lang in self._language_order(language):
+            override = None
+            if weapon:
+                override = self._weapon_text_ids.get(lang, {}).get(key, {}).get(kind)
+            if not override:
+                override = self._text_ids.get(lang, {}).get(key, {}).get(kind)
+            if override:
+                return StatMatch(
+                    stat_id=override,
+                    kind=kind,
+                    better=1,
+                    placeholders=key.count("#"),
+                    ref_id=key,
+                    all_ids=(override,),
+                )
+            for entry, ids in self._by_lang.get(lang, {}).get(key) or []:
+                stat_id = ids.get(kind)
+                if not stat_id:
+                    continue
+                try:
+                    better = int(entry.get("better", 1))
+                except (TypeError, ValueError):
+                    better = 1
+                return StatMatch(
+                    stat_id=stat_id,
+                    kind=kind,
+                    better=better,
+                    placeholders=key.count("#"),
+                    ref_id=str(entry.get("id") or ""),
+                    all_ids=self._ordered_ids(ids),
+                )
         return None
 
     def translate(self, text: str, from_language: str = "en", to_language: str = "ru") -> str:

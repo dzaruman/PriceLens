@@ -283,8 +283,14 @@ def test_apply_update_spawned_helper_actually_applies_update(tmp_path):
     )
     deadline = time.time() + 20
     while time.time() < deadline:
-        if (install / "update.log").exists() and not (install / "_internal" / "old.bin").exists():
-            break
+        log_path = install / "update.log"
+        if log_path.exists():
+            try:
+                log_text = log_path.read_text(encoding="utf-8-sig")
+            except OSError:
+                log_text = ""
+            if "установлено" in log_text and not (install / "_internal" / "old.bin").exists():
+                break
         time.sleep(0.2)
     assert (install / "PriceLens.exe").read_bytes() == b"new"
     assert (install / "_internal" / "new.bin").exists()

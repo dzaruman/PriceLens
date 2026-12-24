@@ -803,3 +803,18 @@ def test_match_clipboard_item_ignores_unknown_and_mod_items():
     assert match_clipboard_item(rare, d, 0.88) is None
     assert match_clipboard_item("", d, 0.88) is None
     assert match_clipboard_item("просто текст", d, 0.88) is None
+
+
+def test_engine_set_refresh_minutes_updates_state_and_config(tmp_path):
+    cfg = {"league": "L", "refresh_minutes": 10}
+    eng = PriceEngine(cfg, tmp_path)
+    assert eng.set_refresh_minutes(0) is True
+    assert eng.refresh_minutes == 0
+    assert cfg["refresh_minutes"] == 0
+    assert eng.set_refresh_minutes(0) is False
+    assert eng.set_refresh_minutes("15") is True
+    assert eng.refresh_minutes == 15
+    assert eng.set_refresh_minutes("abc") is False
+    assert eng.refresh_minutes == 15
+    assert eng.set_refresh_minutes(-5) is True
+    assert eng.refresh_minutes == 0
