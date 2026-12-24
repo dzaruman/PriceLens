@@ -141,6 +141,16 @@ class Dictionary:
 
         return cls(names, aliases, names_en, names_zh)
 
+    @classmethod
+    def from_cache_dir(cls, cache_dir: str | Path) -> "Dictionary":
+        cache = Path(cache_dir)
+        return cls.from_files(
+            cache / "ru_names.json",
+            cache / "aliases.json",
+            cache / "zh_names.json",
+            cache / "trade2_bases.json",
+        )
+
     def lookup(self, text: str, threshold: float = 0.82) -> list[tuple[str, float]]:
         norm = normalize(text)
         if not norm or not self.by_norm:

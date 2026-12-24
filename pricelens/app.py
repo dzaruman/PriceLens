@@ -27,6 +27,7 @@ from pricelens.hotkey import (
     normalize_hotkey,
     parse_hotkey,
 )
+from pricelens.name_sync import sync_missing_names
 from pricelens.ninja_client import fetch_leagues, get_prices
 from pricelens.overlay import PriceOverlay, format_label
 from pricelens.prices import format_price, price_links
@@ -79,6 +80,7 @@ class PriceEngine:
         self.refresh_minutes = self.config.get("refresh_minutes", 10)
         self.snapshot: dict = _empty_snapshot(self.league)
         self.dictionary: Dictionary | None = None
+        self._name_attempts: set[str] = set()
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._stop = threading.Event()
@@ -115,9 +117,31 @@ class PriceEngine:
                     return False
             with self._lock:
                 self.snapshot = snapshot
+            if self.dictionary is not None:
+                self._sync_names(snapshot)
             return True
         finally:
             self._refresh_lock.release()
+
+    def _sync_names(self, snapshot: dict) -> None:
+        """Подтянуть названия новых предметов с poe2db и пересобрать словарь."""
+        if not isinstance(snapshot, dict):
+            return
+        items = snapshot.get("items")
+        if not isinstance(items, dict):
+            return
+        try:
+            added = sync_missing_names(
+                self.cache_dir, items, attempted=self._name_attempts
+            )
+        except Exception:
+            return
+        if not added:
+            return
+        try:
+            self.dictionary = Dictionary.from_cache_dir(self.cache_dir)
+        except Exception:
+            pass
 
     def refresh_now(self) -> bool:
         """Обновить цены немедленно, игнорируя возраст кэша."""
@@ -835,12 +859,7 @@ def _load_dictionary(cache_dir: Path) -> Dictionary:
             file=sys.stderr,
         )
         return Dictionary({})
-    return Dictionary.from_files(
-        ru_names,
-        cache_dir / "aliases.json",
-        cache_dir / "zh_names.json",
-        cache_dir / "trade2_bases.json",
-    )
+    return Dictionary.from_cache_dir(cache_dir)
 
 
 def format_updated_at(fetched_at) -> str:
@@ -912,9 +931,8 @@ def run(config_path: str = "config.json") -> None:
     )
 
     engine = PriceEngine(cfg, cache_dir)
+    engine.dictionary = _load_dictionary(cache_dir)
     engine.start()
-    dictionary = _load_dictionary(cache_dir)
-    engine.dictionary = dictionary
     mod_stats = ModStats.from_file(cache_dir / "mod_stats.json")
     base_types = BaseTypes.from_file(cache_dir / "base_types.json")
     mod_checker = ModPriceChecker(
@@ -1165,7 +1183,7 @@ def run(config_path: str = "config.json") -> None:
         language = cfg.get("game_language", "ru")
         item_id = match_clipboard_item(
             raw_text,
-            dictionary,
+            engine.dictionary,
             cfg["fuzzy_threshold"],
             base_types=base_types,
             language=language,
@@ -1203,7 +1221,7 @@ def run(config_path: str = "config.json") -> None:
             frame,
             cfg.get("game_language", "ru"),
             ocr_scale,
-            dictionary,
+            engine.dictionary,
             cfg["fuzzy_threshold"],
             own_rect=own_rect,
         )
