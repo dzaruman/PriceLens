@@ -135,6 +135,294 @@ def reconcile_stat_entries(stats: list[dict], live_texts: dict) -> tuple[list[di
     return result, report
 
 
+# Русские шаблоны с poe2db (и локализованного trade2) для статов, которых
+# ещё нет в старом словаре: моды плиток Бездны, Разлома, Делириума, Экспедиции,
+# Храма и Заражения. Ключ — нормализованный английский шаблон из trade2.
+LIVE_STAT_RU_MATCHERS: dict[str, list[str]] = {
+    "breaches in map have #% increased pack size": [
+        "#% увеличение размера групп монстров в разломах на карте",
+    ],
+    "unstable breaches in map spawn an additional rare monster when stabilised": [
+        "нестабильные разломы на карте порождают дополнительного редкого монстра при стабилизации",
+        "нестабильные разломы на карте порождают # дополнительных редких монстров при стабилизации",
+        "нестабильные разломы на карте порождают # дополнительного редкого монстра при стабилизации",
+    ],
+    "unstable breaches in map take an additional second to collapse after timer is filled": [
+        "нестабильные разломы на карте получают дополнительную секунду до разрушения при заполнении таймера",
+        "нестабильные разломы на карте получают # дополнительных секунд(-ы) до разрушения при заполнении таймера",
+        "нестабильные разломы на карте получают # дополнительных секунд до разрушения при заполнении таймера",
+        "нестабильные разломы на карте получают # дополнительных секунды до разрушения при заполнении таймера",
+    ],
+    "unstable breaches in map have #% increased chance to contain vruun, marshal of xesht": [
+        "в нестабильных разломах на карте с увеличенным на #% шансом может появиться руун, маршал ксешта",
+        "в нестабильных разломах на карте с увеличенным на #% шансом может появиться вруун, маршал ксешта",
+    ],
+    "breach hives in map have an additional wave of hiveborn monsters": [
+        "ульи разлома на карте выпускают дополнительную волну ульерожденных",
+        "ульи разлома на карте выпускают дополнительных волн ульерожденных",
+        "ульи разлома на карте выпускают дополнительных волн ульерожденных: #",
+    ],
+    "#% increased effectiveness of rare breach monsters in map": [
+        "#% увеличение эффективности редких монстров разлома на карте",
+    ],
+    "#% increased quantity of hiveblood found in map": [
+        "#% увеличение количества находимой на карте крови улья",
+    ],
+    "#% increased quantity of wombgifts found in map": [
+        "#% увеличение количества находимых на карте даров утробы",
+    ],
+    "wombgifts have #% chance to drop one level higher in map": [
+        "дары утробы на карте с #% шансом могут выпасть на один уровень выше",
+    ],
+    "map has #% increased monster rarity": [
+        "#% увеличение редкости монстров на карте",
+    ],
+    "abyssal monsters have #% increased effectiveness for each closed pit, up to #%": [
+        "#% увеличение эффективности монстров бездны за каждый закрытый провал, вплоть до #%",
+    ],
+    "delirium fog in map applies #% increased deliriousness to players": [
+        "туман делириума на карте накладывает #% увеличение бредовости на игроков",
+    ],
+    "delirium fog in map spawns #% increased mirror shards": [
+        "туман делириума на карте порождает увеличенное на #% количество осколков зеркала",
+    ],
+    "#% increased expedition explosive area of effect in map": [
+        "#% увеличение области действия взрывчатки экспедиции на карте",
+    ],
+    "monsters from verisium remnants drop #% increased verisium": [
+        "#% увеличение количества веризия, выпадающего из монстров веризиевых реликтов",
+    ],
+    "the first unearthed runic monster will be a rare monster in map": [
+        "первый раскопанный рунический монстр на карте будет редким",
+    ],
+    "expeditions contain # additional verisium sentry in map": [
+        "экспедиции на карте содержат # дополнительного веризиевого стража",
+    ],
+    "expeditions contain # additional boss encased in ice in map": [
+        "экспедиции на карте содержат # дополнительного заточенного босса",
+    ],
+    "expeditions contain # buried strongbox in map": [
+        "экспедиции на карте содержат закопанных ларцов: #",
+    ],
+    "expeditions contain # vaal relic in map": [
+        "экспедиции на карте содержат реликвий ваал: #",
+    ],
+    "expeditions have #% surpassing chance to contain an additional verisium remnant": [
+        "экспедиции на карте с #% превосходящим шансом могут ссодержать дополнительный веризиевый реликт",
+        "экспедиции на карте с #% превосходящим шансом могут содержать дополнительный веризиевый реликт",
+    ],
+    "expeditions have #% surpassing chance to duplicate runic monsters in map": [
+        "экспедиции на карте с #% превосходящим шансом могут продублировать рунических монстров",
+    ],
+    "verisium remnants have #% chance to add an additional runic modifier in map": [
+        "веризиевые реликты с #% шансом могут добавить на карту дополнительное руническое свойство",
+    ],
+    "#% increased expedition monster rarity in map": [
+        "#% повышение редкости монстров экспедиции на карте",
+    ],
+    "#% increased pack size for monsters around vaal beacons in map": [
+        "#% увеличение размера групп монстров вокруг маяков ваал на карте",
+    ],
+    "# extra pack of monsters around vaal beacons in map": [
+        "# дополнительная группа монстров вокруг маяков ваал на карте",
+    ],
+    "#% chance for an extra packs of monsters around vaal beacons in map": [
+        "#% шанс появления дополнительных групп монстров вокруг маяков ваал на карте",
+    ],
+    "#% increased chance vaal beacons summon additional monsters in map": [
+        "маяки ваал на карте с увеличенным на #% шансом могут призвать дополнительных монстров",
+    ],
+    "#% chance to gain an additional crystal from vaal beacons in map": [
+        "#% шанс получения дополнительного кристалла от маяков ваал на карте",
+    ],
+    "#% chance to add a vaal beacon unique monster to the map": [
+        "#% шанс добавить уникального монстра маяков ваал на карту",
+    ],
+    "#% increased chance vaal beacon chests are rare in map": [
+        "сундуки маяков ваал на карте с увеличенным на #% шансом будут редкими",
+    ],
+    "adds vaal beacons to a map # use remaining": [
+        "добавляет маяки ваал на карту осталось зарядов - #",
+    ],
+    "map also counts as a water map": [
+        "карта также считается водной картой",
+    ],
+    "map contains xilozoma, the maw-beast and many packs of beasts infused with the elements": [
+        "map contains xilozoma, the maw-beast and many packs of beasts infused with the elements",
+    ],
+    "cannot be applied to hunting grounds": [
+        "cannot be applied to hunting grounds",
+    ],
+}
+
+# Дополнительные английские варианты текста для той же записи словаря.
+LIVE_STAT_EXTRA_EN: dict[str, list[str]] = {
+    "expeditions contain # buried strongbox in map": [
+        "expeditions contain # buried strongboxes in map",
+    ],
+    "expeditions contain # vaal relic in map": [
+        "expeditions contain # vaal relics in map",
+    ],
+    "unstable breaches in map spawn an additional rare monster when stabilised": [
+        "unstable breaches in map spawn # additional rare monsters when stabilised",
+    ],
+    "breach hives in map have an additional wave of hiveborn monsters": [
+        "breach hives in map have # additional waves of hiveborn monsters",
+    ],
+    "adds vaal beacons to a map # use remaining": [
+        "adds vaal beacons to a map # uses remaining",
+    ],
+}
+
+# Отдельные записи для вариантов, у которых русский текст отличается от
+# основного (уменьшение/увеличение, единственное/множественное число).
+EXTRA_STAT_VARIANTS: list[dict] = [
+    {
+        "id": "explicit.stat_1210760818",
+        "en": ["breaches in map have #% reduced pack size"],
+        "ru": ["#% уменьшение размера групп монстров в разломах на карте"],
+    },
+    {
+        "id": "explicit.stat_1769611692",
+        "en": ["delirium fog in area applies #% increased deliriousness to players"],
+        "ru": ["туман делириума в области накладывает #% увеличение бредовости на игроков"],
+    },
+    {
+        "id": "explicit.stat_1769611692",
+        "en": ["delirium fog in map applies #% reduced deliriousness to players"],
+        "ru": ["туман делириума на карте накладывает #% уменьшение бредовости на игроков"],
+    },
+    {
+        "id": "explicit.stat_1769611692",
+        "en": ["delirium fog in area applies #% reduced deliriousness to players"],
+        "ru": ["туман делириума в области накладывает #% уменьшение бредовости на игроков"],
+    },
+    {
+        "id": "explicit.stat_1109460697",
+        "en": ["expeditions contain # additional verisium sentries in map"],
+        "ru": ["экспедиции на карте содержат # дополнительных веризиевых стражей"],
+    },
+    {
+        "id": "explicit.stat_1183698646",
+        "en": ["expeditions contain # additional bosses encased in ice in map"],
+        "ru": ["экспедиции на карте содержат # дополнительных заточенных боссов"],
+    },
+    {
+        "id": "explicit.stat_3963944561",
+        "en": ["the first # unearthed runic monsters will be rare monsters in map"],
+        "ru": ["первый # раскопанных рунический монстра(-ов) на карте будут редкими"],
+    },
+    {
+        "id": "explicit.stat_3294218801",
+        "en": ["# extra packs of monsters around vaal beacons in map"],
+        "ru": ["# дополнительные группы монстров вокруг маяков ваал на карте"],
+    },
+]
+
+
+def merge_live_trade2_stats(
+    stats: list[dict],
+    live_texts: dict[str, str],
+    ru_matchers: dict[str, list[str]] | None = None,
+) -> tuple[list[dict], dict]:
+    """Дописать в словарь живые статы trade2, которых нет в словаре.
+
+    Берутся только статы, для которых известен русский шаблон из ru_matchers:
+    так добавляются новые моды (например, плиток Разлома), а не весь объём
+    живого trade2. Шаблон дописывается к существующей записи с тем же stat id
+    (у одного id в trade2 бывает несколько текстов, например
+    explicit.stat_1210760818), иначе создаётся новая запись.
+    """
+    ru_map = LIVE_STAT_RU_MATCHERS if ru_matchers is None else ru_matchers
+    report: dict = {"added": [], "texts": []}
+    if not live_texts:
+        return stats, report
+
+    by_text: dict[str, dict] = {}
+    for entry in stats:
+        for text in ((entry.get("matchers") or {}).get("en") or []):
+            key = normalize_mod_text(text)
+            if key:
+                by_text.setdefault(key, entry)
+
+    for stat_id, raw_text in live_texts.items():
+        kind = str(stat_id).split(".", 1)[0]
+        key = normalize_mod_text(raw_text)
+        if not key or key not in ru_map:
+            continue
+        # Отдельная запись на каждый новый текст: у одного stat id в trade2
+        # бывают разные моды (например, убийство/плотность и размер групп у
+        # explicit.stat_1210760818), и переводить их нужно разными шаблонами.
+        entry = by_text.get(key)
+        if entry is None:
+            entry = {"id": str(stat_id), "better": 1, "matchers": {}, "ids": {}}
+            stats.append(entry)
+            by_text[key] = entry
+            report["added"].append(str(stat_id))
+        ids = entry.setdefault("ids", {})
+        if kind and kind not in ids:
+            ids[kind] = str(stat_id)
+        matchers = entry.setdefault("matchers", {})
+        en_bucket = matchers.setdefault("en", [])
+        for en_text in [key] + list(LIVE_STAT_EXTRA_EN.get(key) or []):
+            en_key = normalize_mod_text(en_text)
+            if en_key and en_key not in en_bucket:
+                en_bucket.append(en_key)
+                report["texts"].append((str(stat_id), en_key))
+        for ru in ru_map.get(key) or []:
+            ru_key = normalize_mod_text(ru)
+            if not ru_key:
+                continue
+            ru_bucket = matchers.setdefault("ru", [])
+            if ru_key not in ru_bucket:
+                ru_bucket.append(ru_key)
+                report["texts"].append((str(stat_id), ru_key))
+    return stats, report
+
+
+def append_extra_stat_variants(
+    stats: list[dict],
+    live_texts: dict[str, str],
+    variants: list[dict] | None = None,
+) -> tuple[list[dict], dict]:
+    """Добавить отдельные записи для вариантов модов (уменьшение/множественное число)."""
+    items = EXTRA_STAT_VARIANTS if variants is None else variants
+    report: dict = {"added": [], "texts": []}
+    by_text: dict[str, dict] = {}
+    for entry in stats:
+        for text in ((entry.get("matchers") or {}).get("en") or []):
+            key = normalize_mod_text(text)
+            if key:
+                by_text.setdefault(key, entry)
+    for spec in items:
+        stat_id = str(spec.get("id") or "")
+        en_list = [normalize_mod_text(t) for t in spec.get("en") or [] if normalize_mod_text(t)]
+        ru_list = [normalize_mod_text(t) for t in spec.get("ru") or [] if normalize_mod_text(t)]
+        if not stat_id or not en_list:
+            continue
+        entry = by_text.get(en_list[0])
+        if entry is None:
+            entry = {"id": stat_id, "better": 1, "matchers": {}, "ids": {}}
+            stats.append(entry)
+            report["added"].append(stat_id)
+        kind = stat_id.split(".", 1)[0]
+        if (not live_texts or stat_id in live_texts) and kind:
+            entry.setdefault("ids", {}).setdefault(kind, stat_id)
+        matchers = entry.setdefault("matchers", {})
+        en_bucket = matchers.setdefault("en", [])
+        for key in en_list:
+            by_text.setdefault(key, entry)
+            if key not in en_bucket:
+                en_bucket.append(key)
+                report["texts"].append((stat_id, key))
+        ru_bucket = matchers.setdefault("ru", [])
+        for key in ru_list:
+            if key not in ru_bucket:
+                ru_bucket.append(key)
+                report["texts"].append((stat_id, key))
+    return stats, report
+
+
 def build_mod_stats(session, languages=LANGUAGES, base_url: str = EE2_DATA_URL) -> dict:
     entries: dict[str, dict] = {}
     order: list[str] = []
@@ -181,10 +469,15 @@ def build_mod_stats(session, languages=LANGUAGES, base_url: str = EE2_DATA_URL) 
                 if norm not in bucket:
                     bucket.append(norm)
     stats = [entries[key] for key in order]
-    stats, report = reconcile_stat_entries(stats, fetch_trade2_stats(session))
+    live_texts = fetch_trade2_stats(session)
+    stats, report = reconcile_stat_entries(stats, live_texts)
+    stats, added = merge_live_trade2_stats(stats, live_texts)
+    stats, extra = append_extra_stat_variants(stats, live_texts)
     print(
         f"  сверка с trade2: оставлено {report['kept']}, "
-        f"заменено {len(report['remapped'])}, убрано {len(report['dropped'])}",
+        f"заменено {len(report['remapped'])}, убрано {len(report['dropped'])}; "
+        f"добавлено новых статов {len(added['added'])}, шаблонов {len(added['texts'])}; "
+        f"вариантов {len(extra['added'])}/{len(extra['texts'])}",
         flush=True,
     )
     return {

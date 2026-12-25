@@ -341,3 +341,63 @@ def test_parse_tablet_charges_line_stores_uses_remaining():
     )
     assert single is not None
     assert single.uses_remaining == 1
+
+
+def test_parse_unidentified_flag_ru_and_en():
+    ru = parse_item_text(
+        "Класс предмета: Кольца\n"
+        "Редкость: Редкий\n"
+        "Золотое кольцо\n"
+        "--------\n"
+        "Уровень предмета: 80\n"
+        "--------\n"
+        "Неопознано\n"
+    )
+    assert ru is not None and ru.identified is False
+    en = parse_item_text(
+        "Item Class: Rings\n"
+        "Rarity: Rare\n"
+        "Gold Ring\n"
+        "--------\n"
+        "Item Level: 80\n"
+        "--------\n"
+        "Unidentified\n"
+    )
+    assert en is not None and en.identified is False
+    identified = parse_item_text(RARE_RU)
+    assert identified is not None and identified.identified is True
+
+
+def test_parse_russian_area_level_is_meta_line_not_mod():
+    ultimatum = parse_item_text(
+        "Класс предмета: Начертанные Ультиматумы\n"
+        "Редкость: Валюта\n"
+        "Начертанный Ультиматум\n"
+        "--------\n"
+        "Уровень области: 80\n"
+        "Число испытаний: 10\n"
+        "Трусливый\n"
+        "--------\n"
+        "Уровень предмета: 81\n"
+    )
+    assert ultimatum is not None
+    assert ultimatum.rarity == "currency"
+    assert ultimatum.item_class == "Начертанные Ультиматумы"
+    assert ultimatum.base_type == "Начертанный Ультиматум"
+    assert ultimatum.item_level == 81
+    assert [mod.text for mod in ultimatum.mods] == ["Трусливый"]
+
+    barya = parse_item_text(
+        "Класс предмета: Монеты испытаний\n"
+        "Редкость: Валюта\n"
+        "Бария джинна\n"
+        "--------\n"
+        "Уровень области: 80\n"
+        "--------\n"
+        "Уровень предмета: 81\n"
+    )
+    assert barya is not None
+    assert barya.rarity == "currency"
+    assert barya.base_type == "Бария джинна"
+    assert barya.item_level == 81
+    assert barya.mods == []

@@ -74,6 +74,8 @@ BASE_TYPES = BaseTypes(
                 "Изысканные перчатки": "Ornate Gauntlets",
                 "Crystal Focus": "Crystal Focus",
                 "Плитка Экспедиции": "Expedition Tablet",
+                "Начертанный Ультиматум": "Inscribed Ultimatum",
+                "Бария джинна": "Djinn Barya",
             }
         },
         "uniques": {"ru": {"Суставчатая смерть": "Death Articulated"}},
@@ -562,3 +564,87 @@ def test_build_query_plans_tablet_ui_manages_unchecked_charges_filter():
     assert plans
     assert all("stats" not in plan.query for plan in plans)
     assert all(plan.query.get("type") == "Expedition Tablet" for plan in plans)
+
+
+def test_build_query_plans_adds_unidentified_filter_from_meta():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_stat_ids=set(),
+        meta={"unidentified": True, "rarity": "rare"},
+    )
+    query = plans[0].query
+    assert query["filters"]["misc_filters"]["filters"]["identified"] == {"option": "false"}
+    assert "corrupted" not in query["filters"]["misc_filters"]["filters"]
+
+    identified = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        selected_stat_ids=set(),
+        meta={"unidentified": False, "rarity": "rare"},
+    )
+    assert "misc_filters" not in identified[0].query.get("filters", {})
+
+
+def test_build_query_plans_marks_item_flag_unidentified():
+    item = parse_item_text(RARE_RU + "--------\nНеопознано\n")
+    assert item is not None and item.identified is False
+    plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_stat_ids=set())
+    query = plans[0].query
+    assert query["filters"]["misc_filters"]["filters"]["identified"] == {"option": "false"}
+
+
+def test_build_query_plans_currency_searches_base_without_rarity_filter():
+    cases = (
+        (
+            "Класс предмета: Начертанные Ультиматумы\n"
+            "Редкость: Валюта\n"
+            "Начертанный Ультиматум\n"
+            "--------\n"
+            "Уровень области: 80\n"
+            "Число испытаний: 10\n"
+            "Трусливый\n"
+            "--------\n"
+            "Уровень предмета: 81\n",
+            "Inscribed Ultimatum",
+        ),
+        (
+            "Класс предмета: Монеты испытаний\n"
+            "Редкость: Валюта\n"
+            "Бария джинна\n"
+            "--------\n"
+            "Уровень области: 80\n"
+            "--------\n"
+            "Уровень предмета: 81\n",
+            "Djinn Barya",
+        ),
+    )
+    for text, expected_type in cases:
+        item = parse_item_text(text)
+        assert item is not None and item.rarity == "currency"
+        for base_flag in (False, True):
+            plans = build_query_plans(
+                item,
+                MOD_STATS,
+                BASE_TYPES,
+                "ru",
+                selected_filters=[],
+                meta={
+                    "base": base_flag,
+                    "rarity": "currency",
+                    "level": 81,
+                    "corrupted": False,
+                    "unidentified": False,
+                },
+            )
+            assert [plan.name for plan in plans] == ["base"]
+            query = plans[0].query
+            assert query["type"] == expected_type
+            type_filters = query["filters"]["type_filters"]["filters"]
+            assert "rarity" not in type_filters
+            assert type_filters["ilvl"] == {"min": 81}

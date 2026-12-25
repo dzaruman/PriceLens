@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from pricelens.item_text import Item
+from pricelens.kalguuran_gems import GEM_CATEGORIES, find_gem
 
 # Псевдо-стат trade2 «# осталось использований (плитки)» / «# uses remaining (Tablets)»:
 # в тексте игры это неявное свойство плитки «Осталось зарядов - 10».
@@ -318,7 +319,12 @@ def _stat_filter(mod_filter: ModFilter, with_value: bool) -> dict:
 
 def resolve_names(item: Item, base_types, language: str = "ru") -> tuple[str | None, str | None]:
     lang = _lang(language)
-    en_base = base_types.base(item.base_type, lang) if item.base_type else None
+    # Калгууранские камни: русское название из игры может не совпадать с trade2_bases,
+    # поэтому английское имя берём из собственного списка камней.
+    gem = find_gem(item.base_type) or find_gem(item.name)
+    en_base = gem.name_en if gem is not None else None
+    if not en_base:
+        en_base = base_types.base(item.base_type, lang) if item.base_type else None
     if not en_base:
         en_base = base_types.base(item.name, lang) if item.name else None
     if not en_base and lang == "en":
@@ -378,6 +384,7 @@ def build_query_plans(
     rarity_override = None
     level_override = None
     corrupted_override = None
+    identified_override = None
     if isinstance(meta, dict):
         if meta.get("rarity"):
             rarity_override = str(meta.get("rarity")).lower()
@@ -388,9 +395,28 @@ def build_query_plans(
                 level_override = None
         if "corrupted" in meta:
             corrupted_override = bool(meta.get("corrupted"))
+        if "identified" in meta:
+            identified_override = bool(meta.get("identified"))
+        elif "unidentified" in meta:
+            identified_override = not bool(meta.get("unidentified"))
+    if identified_override is None:
+        identified_override = bool(getattr(item, "identified", True))
     effective_rarity = rarity_override or item.rarity or "rare"
     effective_unique = effective_rarity == "unique"
     category = resolve_category(item)
+    gem = (
+        find_gem(en_base)
+        or find_gem(en_name)
+        or find_gem(item.base_type)
+        or find_gem(item.name)
+    )
+    if gem is not None:
+        category = gem.category
+    is_gem = (
+        gem is not None
+        or effective_rarity == "gem"
+        or category in GEM_CATEGORIES
+    )
     uses_remaining = getattr(item, "uses_remaining", None)
     usage_entry = None
     if isinstance(uses_remaining, int) and not isinstance(uses_remaining, bool) and uses_remaining >= 0:
@@ -402,10 +428,13 @@ def build_query_plans(
     # Плитки всегда ищутся по выбранной базе (например, «Плитка Экспедиции» / Expedition Tablet),
     # независимо от переключателя «База».
     is_tablet = category == "map.tablet" or usage_entry is not None
+    # У валютных предметов (Начертанный Ультиматум, Бария джинна и т. п.) на trade2 нет
+    # редкости normal/rare/unique — фильтр редкости даёт 0 лотов, поэтому ищем только по базе.
+    is_currency = effective_rarity == "currency"
     use_base = True
     if isinstance(meta, dict) and "base" in meta:
         use_base = bool(meta.get("base"))
-    if is_tablet:
+    if is_tablet or is_gem or is_currency:
         use_base = True
     if use_base and en_name is None and effective_unique:
         guess = guess_names(item, "name") if guess_names is not None else None
@@ -436,7 +465,30 @@ def build_query_plans(
         )
         type_filters.setdefault("category", {"option": category})
 
-    if not use_base:
+    gem_level = None
+    if isinstance(meta, dict) and meta.get("gem_level") not in (None, ""):
+        try:
+            gem_level = int(meta.get("gem_level"))
+        except (TypeError, ValueError):
+            gem_level = None
+    if gem_level is None and gem is not None:
+        gem_level = gem.level
+
+    if is_gem:
+        # У камней нет редкости: trade2 ищет их по типу и категории (gem.activegem и т. п.),
+        # а уровень камня задаётся отдельным фильтром misc_filters.gem_level.
+        if not en_base:
+            return []
+        base_query["type"] = en_base
+        add_category(base_query)
+        if gem_level and gem_level > 0:
+            misc_filters = (
+                base_query.setdefault("filters", {})
+                .setdefault("misc_filters", {})
+                .setdefault("filters", {})
+            )
+            misc_filters["gem_level"] = {"min": gem_level, "max": gem_level}
+    elif not use_base:
         base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
         add_category(base_query)
     elif effective_unique:
@@ -451,7 +503,8 @@ def build_query_plans(
         if not en_base:
             return []
         base_query["type"] = en_base
-        base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
+        if not is_currency:
+            base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
         add_category(base_query)
 
     if level_override is not None and level_override > 0:
@@ -468,6 +521,13 @@ def build_query_plans(
             .setdefault("filters", {})
         )
         misc_filters["corrupted"] = {"option": "true" if corrupted_override else "false"}
+    if not identified_override:
+        misc_filters = (
+            base_query.setdefault("filters", {})
+            .setdefault("misc_filters", {})
+            .setdefault("filters", {})
+        )
+        misc_filters["identified"] = {"option": "false"}
 
     if isinstance(meta, dict) and isinstance(meta.get("equipment"), dict):
         equipment_values: dict[str, dict] = {}
@@ -541,7 +601,10 @@ def build_query_plans(
                 if bounds.get("max") is not None:
                     filter_.max_value = bounds.get("max")
         filter_groups = [[filter_] for filter_ in filters]
-    total_mods = len(item.mods)
+    if is_gem:
+        # Описание камня (теги, текст умения) — не моды предмета: поиск идёт по базе.
+        filter_groups = []
+    total_mods = 0 if is_gem else len(item.mods)
     matched_count = len(filter_groups)
     plans: list[QueryPlan] = []
     seen_queries: list[dict] = []

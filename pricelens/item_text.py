@@ -130,6 +130,7 @@ _META_PREFIXES = (
     "monster level:",
     "map tier:",
     "area level:",
+    "уровень области:",
     "class:",
     "класс предмета:",
     "редкость:",
@@ -220,6 +221,8 @@ class Item:
     crit_chance: float | None = None
     # Количество оставшихся зарядов/использований плитки («Осталось зарядов - 10»).
     uses_remaining: int | None = None
+    # True, пока в тексте предмета нет строки «Неопознано» / «Unidentified».
+    identified: bool = True
 
     @property
     def is_unique(self) -> bool:
@@ -285,6 +288,15 @@ def parse_uses_line(line: str) -> int | None:
     except (TypeError, ValueError):
         return None
     return value if value >= 0 else None
+
+
+def _apply_flag(item: Item, line: str) -> None:
+    """Учитывает строку-флаг предмета («Осквернено», «Неопознано» / «Unidentified»)."""
+    low = str(line or "").strip().lower()
+    if "corrupt" in low or "оскверн" in low:
+        item.corrupted = True
+    elif low in ("unidentified", "неопознано"):
+        item.identified = False
 
 
 def _is_meta_line(line: str) -> bool:
@@ -552,8 +564,7 @@ def parse_item_text(text: str) -> Item | None:
                         group_lines.append(line)
                         continue
                 if line.lower() in _FLAG_LINES:
-                    if "corrupt" in line.lower() or "оскверн" in line.lower():
-                        item.corrupted = True
+                    _apply_flag(item, line)
                     continue
                 low = line.lower()
                 if _is_meta_line(line):
@@ -569,8 +580,7 @@ def parse_item_text(text: str) -> Item | None:
             for line in section:
                 low = line.lower()
                 if low in _FLAG_LINES:
-                    if "corrupt" in low or "оскверн" in low:
-                        item.corrupted = True
+                    _apply_flag(item, line)
                     continue
                 if _is_meta_line(line):
                     _consume_meta_line(item, line)
@@ -583,8 +593,7 @@ def parse_item_text(text: str) -> Item | None:
         for line in section:
             low = line.lower()
             if low in _FLAG_LINES:
-                if "corrupt" in low or "оскверн" in low:
-                    item.corrupted = True
+                _apply_flag(item, line)
                 continue
             if _is_meta_line(line):
                 _consume_meta_line(item, line)

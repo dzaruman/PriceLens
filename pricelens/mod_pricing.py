@@ -545,6 +545,10 @@ class ModPriceChecker:
                 item.rarity = str(meta.get("rarity")).lower()
             if "corrupted" in meta:
                 item.corrupted = bool(meta.get("corrupted"))
+            if "identified" in meta:
+                item.identified = bool(meta.get("identified"))
+            elif "unidentified" in meta:
+                item.identified = not bool(meta.get("unidentified"))
         lang = "en" if str(language or "").lower().startswith("en") else "ru"
         total_mods = len(item.mods)
         plans = build_query_plans(

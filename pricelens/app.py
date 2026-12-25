@@ -16,10 +16,23 @@ from pricelens.config import (
     save_config,
 )
 from pricelens.item_text import parse_item_text
+from pricelens.jewel_menu import JewelChoiceWindow
+from pricelens.kalguuran_gems import find_gem, gem_by_item_id
+from pricelens.unique_jewels import (
+    jewel_by_item_id,
+    jewel_choices_for_item,
+    jewel_item_text,
+)
 from pricelens.mod_menu import ListingWindow, ModMenuWindow, build_mod_options, mod_menu_title
 from pricelens.mod_pricing import ModPriceChecker, ModPriceResult
 from pricelens.mod_stats import BaseTypes, ModStats
 from pricelens.trade_query import build_query_plans, resolve_category, resolve_names
+from pricelens.trial_uniques import (
+    UNIQUE_PRICE_CATEGORIES,
+    trial_for_item,
+    trial_for_item_id,
+    trial_rows,
+)
 from pricelens.dictionary import Dictionary
 from pricelens.hotkey import (
     HotkeyListener,
@@ -28,7 +41,7 @@ from pricelens.hotkey import (
     parse_hotkey,
 )
 from pricelens.name_sync import sync_missing_names
-from pricelens.ninja_client import fetch_leagues, get_prices
+from pricelens.ninja_client import fetch_leagues, get_prices, get_unique_prices
 from pricelens.overlay import PriceOverlay, format_label
 from pricelens.prices import format_price, price_links
 from pricelens.recognizer import ocr_lines
@@ -395,6 +408,11 @@ def match_clipboard_item(
     item = parse_item_text(text)
     if item is None:
         return None
+    # Калгууранские камни: имена и псевдонимы из собственного списка важнее trade2_bases,
+    # где часть русских названий поддержек перепутана.
+    gem = find_gem(item.base_type) or find_gem(item.name)
+    if gem is not None:
+        return gem.item_id
     names: list[str] = []
 
     def add_name(value) -> None:
@@ -425,6 +443,18 @@ def match_clipboard_item(
                 best_score = score
                 best_id = item_id
     return best_id
+
+
+def quick_scan_log_name(item, fallback: str = "") -> str:
+    """Название предмета для строки лога быстрого сканирования."""
+    fallback_text = str(fallback or "").strip()
+    if item is None:
+        return fallback_text
+    name = str(getattr(item, "name", "") or "").strip()
+    base = str(getattr(item, "base_type", "") or "").strip()
+    if name and base and name != base:
+        return f"{name} ({base})"
+    return base or name or fallback_text
 
 
 def scale_for_resolution(height: int, base_height: int = BASE_OCR_HEIGHT, width: int = 0) -> float:
@@ -963,6 +993,7 @@ def run(config_path: str = "config.json") -> None:
     settings_state = {"window": None}
     mod_menu_state = {"window": None}
     tablet_trade_state = {"window": None, "queue": None, "cursor": None, "pos": None}
+    jewel_choice_state = {"window": None}
     leagues_state = {"leagues": [], "loading": False}
 
     state = {
@@ -1036,7 +1067,29 @@ def run(config_path: str = "config.json") -> None:
         tablet_trade_state["cursor"] = None
         tablet_trade_state["pos"] = None
 
+    def jewel_choice_closed() -> None:
+        jewel_choice_state["window"] = None
+
+    def close_jewel_choice() -> None:
+        window = jewel_choice_state.get("window")
+        jewel_choice_state["window"] = None
+        if window is not None:
+            try:
+                window.close()
+            except Exception:
+                pass
+
+    def trial_rows_for(trial, snapshot=None, language=None) -> list[dict]:
+        lang = engine.language() if language is None else language
+        chaos, exalted = engine.price_rates()
+
+        def format_price_fn(value_div):
+            return format_price(value_div, chaos, exalted, language=lang) or ""
+
+        return trial_rows(trial, snapshot, lang, format_price_fn)
+
     def close_tablet_trade_window() -> None:
+        close_jewel_choice()
         window = tablet_trade_state.get("window")
         tablet_trade_state["window"] = None
         tablet_trade_state["queue"] = None
@@ -1047,6 +1100,60 @@ def run(config_path: str = "config.json") -> None:
                 window.close()
             except Exception:
                 pass
+
+    def open_jewel_choice_window(jewels, cursor, language, on_select) -> bool:
+        """Выпадающий выбор уникального самоцвета, когда отсканирована база с 2+ униками."""
+        close_tablet_trade_window()
+        if state["shown"]:
+            overlay.hide()
+        reset_show()
+        lang = "en" if str(language or "").lower().startswith("en") else "ru"
+        first = jewels[0]
+        base_label = first.base_en if lang == "en" else first.base_ru
+        title = (
+            f"{base_label} — выберите предмет"
+            if lang == "ru"
+            else f"{base_label} — choose item"
+        )
+
+        def handle_select(jewel) -> None:
+            if on_select is not None:
+                on_select(jewel)
+
+        try:
+            window = JewelChoiceWindow(
+                overlay.root,
+                title,
+                jewels,
+                language=lang,
+                on_select=handle_select,
+                on_close=jewel_choice_closed,
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть выбор самоцвета: {exc}", file=sys.stderr)
+            return False
+        try:
+            from pricelens.screen import monitor_rect_for_point
+
+            mon_left, mon_top, mon_w, mon_h = monitor_rect_for_point(cursor[0], cursor[1])
+            w_px = window.width_px()
+            h_px = window.height_px()
+            x = cursor[0] + 18
+            if x + w_px > mon_left + mon_w:
+                x = cursor[0] - w_px - 18
+            x = max(mon_left, min(x, mon_left + mon_w - w_px))
+            y = cursor[1] - h_px // 2
+            y = max(mon_top, min(y, mon_top + mon_h - h_px))
+            window.show_at(int(x), int(y))
+        except Exception as exc:
+            print(f"Не удалось показать выбор самоцвета: {exc}", file=sys.stderr)
+            try:
+                window.close()
+            except Exception:
+                pass
+            return False
+        jewel_choice_state["window"] = window
+        return True
 
     def open_tablet_trade_window(text: str, item, cursor, now) -> bool:
         close_tablet_trade_window()
@@ -1098,6 +1205,7 @@ def run(config_path: str = "config.json") -> None:
             "level": None,
             "rarity": item.rarity or "normal",
             "corrupted": bool(item.corrupted),
+            "unidentified": not bool(getattr(item, "identified", True)),
             "base": True,
         }
 
@@ -1170,7 +1278,7 @@ def run(config_path: str = "config.json") -> None:
             pass
         return True
 
-    def scan_clipboard_name(cursor, now) -> bool:
+    def scan_clipboard_name(cursor, now, quick: bool = False) -> bool:
         """Прочитать название предмета из буфера (Ctrl+C) и найти его в локальном словаре."""
         try:
             clipboard_text = fetch_item_text(
@@ -1191,7 +1299,20 @@ def run(config_path: str = "config.json") -> None:
         if not item_id:
             return False
         item = parse_item_text(raw_text)
-        if item is not None and item.rarity in ("normal", "magic", "rare", "unique"):
+        if quick:
+            scanned_name = quick_scan_log_name(item, engine.name(item_id, language) or item_id)
+            print(f"Быстрый скан: {scanned_name}", file=sys.stderr)
+        if quick and item is not None and trial_for_item(item) is not None:
+            error_result = open_mod_menu(raw_text, auto_search=True)
+            if error_result is not None:
+                show_mod_plate(error_result, cursor, now)
+            return True
+        is_gem = item is not None and (
+            item.rarity == "gem"
+            or find_gem(item.base_type) is not None
+            or find_gem(item.name) is not None
+        )
+        if item is not None and (is_gem or item.rarity in ("normal", "magic", "rare", "unique")):
             if not engine.in_snapshot(item_id):
                 en_name, en_base = resolve_names(item, base_types, language)
                 if en_name or en_base:
@@ -1200,7 +1321,7 @@ def run(config_path: str = "config.json") -> None:
 
     def scan_and_show(cursor, now, quick: bool = False) -> bool:
         """Прочитать название из буфера (Ctrl+F), при неудаче — OCR области вокруг курсора."""
-        if scan_clipboard_name(cursor, now):
+        if scan_clipboard_name(cursor, now, quick=quick):
             return True
         try:
             capture_offset = tuple(int(v) for v in (cfg.get("capture_offset") or (0, -550)))
@@ -1230,21 +1351,53 @@ def run(config_path: str = "config.json") -> None:
         text = None
         if found:
             item_id = found[0]
-            text = engine.plate_text(item_id)
-            if (
-                quick
-                and isinstance(item_id, str)
-                and item_id.startswith("base-")
-                and not engine.price_text(item_id)
-            ):
+            if quick:
+                lang = cfg.get("game_language", "ru")
+                scanned_name = engine.name(item_id, lang) or item_id
+                print(f"Быстрый скан: {scanned_name}", file=sys.stderr)
+            trial = trial_for_item_id(item_id) if isinstance(item_id, str) else None
+            if quick and trial:
                 lang = cfg.get("game_language", "ru")
                 base_name = engine.name(item_id, lang)
                 if base_name:
-                    normal = "tablet" in item_id or "waystone" in item_id
                     if str(lang).lower().startswith("en"):
-                        raw_text = f"Rarity: {'Normal' if normal else 'Rare'}\n{base_name}"
+                        raw_text = f"Rarity: Currency\n{base_name}\n"
                     else:
-                        raw_text = f"Редкость: {'Обычный' if normal else 'Редкий'}\n{base_name}"
+                        raw_text = f"Редкость: Валюта\n{base_name}\n"
+                    error_result = open_mod_menu(raw_text, auto_search=True)
+                    if error_result is not None:
+                        show_mod_plate(error_result, cursor, now)
+                    return True
+            text = engine.plate_text(item_id)
+            jewel_entry = jewel_by_item_id(item_id) if isinstance(item_id, str) else None
+            if (
+                quick
+                and isinstance(item_id, str)
+                and trial is None
+                and (item_id.startswith("base-") or jewel_entry is not None)
+                and not engine.price_text(item_id)
+            ):
+                lang = cfg.get("game_language", "ru")
+                raw_text = None
+                if jewel_entry is not None:
+                    raw_text = jewel_item_text(jewel_entry, lang)
+                else:
+                    base_name = engine.name(item_id, lang)
+                    if base_name:
+                        gem = gem_by_item_id(item_id) or find_gem(base_name)
+                        normal = "tablet" in item_id or "waystone" in item_id
+                        if gem is not None:
+                            if str(lang).lower().startswith("en"):
+                                item_class = "Support Gems" if gem.is_support else "Skill Gems"
+                                raw_text = f"Item Class: {item_class}\nRarity: Gem\n{gem.name_en}"
+                            else:
+                                item_class = "Камни поддержки" if gem.is_support else "Камни умений"
+                                raw_text = f"Класс предмета: {item_class}\nРедкость: Камень\n{gem.name_ru}"
+                        elif str(lang).lower().startswith("en"):
+                            raw_text = f"Rarity: {'Normal' if normal else 'Rare'}\n{base_name}"
+                        else:
+                            raw_text = f"Редкость: {'Обычный' if normal else 'Редкий'}\n{base_name}"
+                if raw_text:
                     item = parse_item_text(raw_text)
                     if item is not None:
                         en_name, en_base = resolve_names(item, base_types, lang)
@@ -1594,6 +1747,24 @@ def run(config_path: str = "config.json") -> None:
         if item is None:
             return ModPriceResult(error="not_item")
         lang = engine.language()
+        trial = trial_for_item(item)
+        trial_rows_initial = None
+        trial_status = ""
+        trial_searching = False
+        if trial:
+            trial_rows_initial = trial_rows_for(trial, None, lang)
+            trial_status = "Загрузка цен…" if lang == "ru" else "Loading prices…"
+            trial_searching = True
+        jewel_choices = jewel_choices_for_item(item)
+        if jewel_choices:
+            # Подробный прайс-чек базы самоцвета с несколькими униками:
+            # сначала выбираем конкретный уникальный самоцвет в выпадающем окне.
+            def on_jewel_select(jewel) -> None:
+                jewel_text = jewel_item_text(jewel, lang)
+                open_mod_menu(jewel_text, auto_search=True)
+
+            open_jewel_choice_window(jewel_choices, cursor_pos(), lang, on_jewel_select)
+            return None
         options = build_mod_options(item, mod_stats, lang)
         plans = build_query_plans(item, mod_stats, base_types, lang, selected_stat_ids=set())
         if not plans and not item.is_unique:
@@ -1617,6 +1788,7 @@ def run(config_path: str = "config.json") -> None:
             "level": item.item_level,
             "rarity": item.rarity or "rare",
             "corrupted": bool(item.corrupted),
+            "unidentified": not bool(getattr(item, "identified", True)),
             "tablet": is_tablet,
         }
         weapon_dps = item.weapon_dps()
@@ -1669,11 +1841,32 @@ def run(config_path: str = "config.json") -> None:
                 version=display_version(),
                 item_meta=item_meta,
                 auto_search=auto_search,
+                trial_rows=trial_rows_initial,
+                trial_status=trial_status,
+                trial_searching=trial_searching,
             )
         except Exception as exc:
             print(f"Не удалось открыть меню модов: {exc}", file=sys.stderr)
             return ModPriceResult(item=item, error="failed")
         mod_menu_state["window"] = window
+        if trial:
+            def trial_worker() -> None:
+                snapshot = None
+                try:
+                    snapshot = get_unique_prices(league, cache_dir, UNIQUE_PRICE_CATEGORIES)
+                except Exception as exc:
+                    print(f"Ошибка загрузки цен уникальных предметов poe.ninja: {exc}", file=sys.stderr)
+                    snapshot = None
+                rows_now = trial_rows_for(trial, snapshot, lang)
+                found = any(row.get("found") for row in rows_now)
+                if found:
+                    status = ""
+                else:
+                    status = "Цены poe.ninja недоступны" if lang == "ru" else "poe.ninja prices unavailable"
+                if mod_menu_state.get("window") is window:
+                    window.post_trial_rows(rows_now, status=status, searching=False)
+
+            threading.Thread(target=trial_worker, daemon=True, name="pricelens-trial-uniques").start()
         return None
 
     def start_mod_capture() -> None:

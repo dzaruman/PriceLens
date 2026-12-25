@@ -69,6 +69,13 @@ MODS_FOOTER_H = 46
 LISTING_HEADER_BLOCK = 84
 LISTING_FOOTER_H = 46
 
+# Список уникальных предметов испытания в левой колонке (вместо строк модов).
+TRIAL_GROUP_H = 26
+TRIAL_ROW_H = 28
+TRIAL_NAME_X = 42
+TRIAL_BASE_X = 224
+TRIAL_PRICE_RIGHT = MODS_COL_W - 14
+
 # Горизонтальная прокрутка текста свойств (модов)
 PROP_TEXT_X = 42.0
 PROP_TEXT_RIGHT = 324.0
@@ -1388,6 +1395,9 @@ class ModMenuWindow:
         version: str = "",
         item_meta=None,
         auto_search: bool = False,
+        trial_rows=None,
+        trial_status: str = "",
+        trial_searching: bool = False,
     ) -> None:
         import tkinter as tk
 
@@ -1397,6 +1407,10 @@ class ModMenuWindow:
         self._subtitle = str(subtitle or "")
         self._language = _lang_code(language)
         self._options = list(options or [])
+        self._trial_rows = [row for row in (trial_rows or []) if isinstance(row, dict)]
+        self._is_trial = bool(self._trial_rows)
+        self._trial_status = str(trial_status or "")
+        self._trial_searching = bool(trial_searching)
         self._on_search = on_search
         self._on_close = on_close
         self._on_open_url = on_open_url
@@ -1440,14 +1454,16 @@ class ModMenuWindow:
         self._click_was_down = _left_button_pressed()
         meta = dict(item_meta or {})
         rarity = str(meta.get("rarity") or "rare").lower()
-        if rarity not in ("normal", "magic", "rare", "unique"):
+        if rarity not in ("normal", "magic", "rare", "unique", "currency"):
             rarity = "rare"
         self._is_tablet = bool(meta.get("tablet"))
+        self._is_currency = rarity == "currency"
         self._meta = {
             "level": str(meta.get("level") or ""),
             "rarity": rarity,
             "corrupted": bool(meta.get("corrupted")),
-            "base": True if self._is_tablet else bool(meta.get("base", False)),
+            "base": True if (self._is_tablet or self._is_currency) else bool(meta.get("base", False)),
+            "unidentified": bool(meta.get("unidentified")),
         }
         weapon = meta.get("weapon") if isinstance(meta.get("weapon"), dict) else {}
         self._weapon = {
@@ -1642,7 +1658,24 @@ class ModMenuWindow:
         meta_h = META_HEIGHT if self._meta_text(option) else 0.0
         return ROW_PY * 2 + stats_h + meta_h
 
+    def _trial_layout_geometry(self) -> list[tuple[float, float, str, dict | None]]:
+        entries: list[tuple[float, float, str, dict | None]] = []
+        y = 0.0
+        last_group = None
+        for row in getattr(self, "_trial_rows", None) or []:
+            group = str(row.get("group") or "")
+            if group and group != last_group:
+                entries.append((y, TRIAL_GROUP_H, group, None))
+                y += TRIAL_GROUP_H
+            last_group = group
+            entries.append((y, TRIAL_ROW_H, "", row))
+            y += TRIAL_ROW_H
+        return entries
+
     def _layout_height(self) -> float:
+        if getattr(self, "_is_trial", False):
+            entries = self._trial_layout_geometry()
+            return float(entries[-1][0] + entries[-1][1]) if entries else 0.0
         total = 0.0
         for option in self._options:
             total += self._row_height(option) + ROW_GAP
@@ -1790,6 +1823,16 @@ class ModMenuWindow:
         ru = self._language == "ru"
         y_line = H - MODS_FOOTER_H
         self._line(12, y_line, MODS_COL_W - 12, y_line, C_SEP, 1.0)
+        if getattr(self, "_is_trial", False):
+            if getattr(self, "_trial_searching", False):
+                status = "Загрузка цен poe.ninja…" if ru else "Loading poe.ninja prices…"
+            elif getattr(self, "_trial_status", ""):
+                status = self._trial_status
+            else:
+                count = len(getattr(self, "_trial_rows", None) or [])
+                status = (f"Уникальных предметов: {count} · poe.ninja" if ru else f"Unique items: {count} · poe.ninja")
+            self._text(16, y_line + MODS_FOOTER_H / 2.0, _fit(status, 58), FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+            return
         selected, matched = self._mods_counts()
         count_text = f"Выбрано {selected} из {matched}" if ru else f"Selected {selected} of {matched}"
         self._text(16, y_line + MODS_FOOTER_H / 2.0, count_text, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
@@ -2237,11 +2280,14 @@ class ModMenuWindow:
             "magic": ("Волшебный", "Magic"),
             "rare": ("Редкий", "Rare"),
             "unique": ("Уникальный", "Unique"),
+            "currency": ("Валюта", "Currency"),
         }
         pair = labels.get(self._meta["rarity"], labels["rare"])
         return pair[0] if self._language == "ru" else pair[1]
 
     def _cycle_rarity(self) -> None:
+        if self._meta.get("rarity") == "currency":
+            return
         order = ("normal", "magic", "rare", "unique")
         index = order.index(self._meta["rarity"]) if self._meta["rarity"] in order else 2
         self._meta["rarity"] = order[(index + 1) % len(order)]
@@ -2259,10 +2305,12 @@ class ModMenuWindow:
                 pass
 
     def _open_rarity_menu(self) -> None:
+        if self._meta.get("rarity") == "currency":
+            return
         if getattr(self, "_rarity_popup", None) is not None:
             self._close_rarity_popup()
             return
-        rect = getattr(self, "_rarity_rect", None) or (130.0, PIPELINE_H + HEADER_H + 20.0, 280.0, PIPELINE_H + HEADER_H + 48.0)
+        rect = getattr(self, "_rarity_rect", None) or (106.0, PIPELINE_H + HEADER_H + 20.0, 218.0, PIPELINE_H + HEADER_H + 48.0)
         labels = (
             ("normal", "Обычный" if self._language == "ru" else "Normal"),
             ("magic", "Волшебный" if self._language == "ru" else "Magic"),
@@ -2406,6 +2454,8 @@ class ModMenuWindow:
 
     def _set_rarity(self, key: str) -> None:
         self._close_rarity_popup()
+        if self._meta.get("rarity") == "currency":
+            return
         if key not in ("normal", "magic", "rare", "unique"):
             return
         if self._meta.get("rarity") == key:
@@ -2420,14 +2470,50 @@ class ModMenuWindow:
         self._schedule_auto_search()
 
     def _toggle_base(self) -> None:
-        if getattr(self, "_is_tablet", False):
-            # Для плиток поиск всегда идёт по выбранной базе.
+        if (
+            getattr(self, "_is_tablet", False)
+            or getattr(self, "_is_currency", False)
+            or self._meta.get("rarity") == "currency"
+        ):
+            # Для плиток и валюты поиск всегда идёт по выбранной базе.
             return
         self._meta["base"] = not bool(self._meta.get("base", False))
         self._render()
         self._schedule_auto_search()
 
-    def _make_meta_entry(self, x: float, y: float, variable, size: float = 13.5) -> None:
+    def _toggle_unidentified(self) -> None:
+        self._meta["unidentified"] = not bool(self._meta.get("unidentified", False))
+        self._render()
+        self._schedule_auto_search()
+
+    def _draw_meta_toggle(
+        self,
+        label: str,
+        label_x: float,
+        label_y: float,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        on: bool,
+        callback,
+        ru: bool,
+    ) -> None:
+        self._text(label_x, label_y, label, FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        self._poly(x, y, x + w, y + h, 3, fill="#33260f" if on else C_DARK,
+                   outline=C_GOLD_BRIGHT if on else C_CARD_LINE, width=1.1)
+        label_text = ("Да" if on else "Нет") if ru else ("Yes" if on else "No")
+        text_w = self._text_width(label_text, 12)
+        start_x = x + (w - (24.0 + 6.0 + text_w)) / 2.0
+        tx, ty = start_x, y + 7
+        self._poly(tx, ty, tx + 24, ty + 14, 6, fill="#3a2d17" if on else "#0b0f14",
+                   outline=C_GOLD if on else "#4a3f28", width=1.0)
+        kx = tx + (12 if on else 2)
+        self._poly(kx, ty + 2, kx + 8, ty + 12, 3, fill=C_GOLD_BRIGHT if on else "#8d8374", outline="")
+        self._text(start_x + 30.0, y + h / 2, label_text, FONT_FAMILY, 12, BODY_FG, anchor="w")
+        self._region(x, y, x + w, y + h, callback)
+
+    def _make_meta_entry(self, x: float, y: float, variable, size: float = 13.5, width: float = 104) -> None:
         entry = self._tk.Entry(
             self.canvas,
             textvariable=variable,
@@ -2446,7 +2532,7 @@ class ModMenuWindow:
         self._entries.append(entry)
         self.canvas.create_window(
             self._p(x), self._p(y), anchor="nw", window=entry,
-            width=self._p(104), height=self._p(28), tags=("ui",),
+            width=self._p(width), height=self._p(28), tags=("ui",),
         )
 
     def _draw_meta(self) -> None:
@@ -2455,57 +2541,46 @@ class ModMenuWindow:
         field_y = y0 + 20
         ru = self._language == "ru"
         # Подписи по центру своих полей, шрифт на 1 pt крупнее прежнего
-        self._text(66, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        self._make_meta_entry(14, field_y, self._level_var, size=13.5)
+        self._text(56, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        self._make_meta_entry(12, field_y, self._level_var, size=13.5, width=88)
 
-        self._text(205, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        rar_x, rar_w, rar_h = 130, 150, 28
+        self._text(162, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        rar_x, rar_w, rar_h = 106, 112, 28
         self._rarity_rect = (rar_x, field_y, rar_x + rar_w, field_y + rar_h)
         self._poly(rar_x, field_y, rar_x + rar_w, field_y + rar_h, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.1)
         self._text(rar_x + rar_w / 2.0 - 5, field_y + rar_h / 2, self._rarity_label(), FONT_FAMILY, 13, FG_TEXT, anchor="center")
         self._text(rar_x + rar_w - 9, field_y + rar_h / 2, "▾", FONT_FAMILY, 11, MUTED_FG, anchor="e")
         self._region(rar_x, field_y, rar_x + rar_w, field_y + rar_h, self._open_rarity_menu)
 
-        self._text(344, label_y, "Осквернён" if ru else "Corrupted", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        bx, by, bw, bh = 292, field_y, 104, 28
-        on = bool(self._meta["corrupted"])
-        self._poly(bx, by, bx + bw, by + bh, 3, fill="#33260f" if on else C_DARK,
-                   outline=C_GOLD_BRIGHT if on else C_CARD_LINE, width=1.1)
-        label_text = ("Да" if on else "Нет") if ru else ("Yes" if on else "No")
-        text_w = self._text_width(label_text, 12)
-        start_x = bx + (bw - (24.0 + 6.0 + text_w)) / 2.0
-        tx, ty = start_x, by + 7
-        self._poly(tx, ty, tx + 24, ty + 14, 6, fill="#3a2d17" if on else "#0b0f14",
-                   outline=C_GOLD if on else "#4a3f28", width=1.0)
-        kx = tx + (12 if on else 2)
-        self._poly(kx, ty + 2, kx + 8, ty + 12, 3, fill=C_GOLD_BRIGHT if on else "#8d8374", outline="")
-        self._text(start_x + 30.0, by + bh / 2, label_text, FONT_FAMILY, 12, BODY_FG, anchor="w")
-        self._region(bx, by, bx + bw, by + bh, self._toggle_corrupted)
+        self._draw_meta_toggle(
+            "Осквернён" if ru else "Corrupted", 266, label_y, 224, field_y, 84, 28,
+            bool(self._meta.get("corrupted", False)), self._toggle_corrupted, ru,
+        )
 
-        # Для плиток поиск всегда идёт по выбранной базе — переключатель «База» скрыт.
-        if not getattr(self, "_is_tablet", False):
-            self._text(442, label_y, "База" if ru else "Base", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-            gx, gy, gw, gh = 398, field_y, 88, 28
-            use_base = bool(self._meta.get("base", False))
-            self._poly(gx, gy, gx + gw, gy + gh, 3, fill="#33260f" if use_base else C_DARK,
-                       outline=C_GOLD_BRIGHT if use_base else C_CARD_LINE, width=1.1)
-            label_text = ("Да" if use_base else "Нет") if ru else ("Yes" if use_base else "No")
-            text_w = self._text_width(label_text, 12)
-            start_x = gx + (gw - (24.0 + 6.0 + text_w)) / 2.0
-            tx, ty = start_x, gy + 7
-            self._poly(tx, ty, tx + 24, ty + 14, 6, fill="#3a2d17" if use_base else "#0b0f14",
-                       outline=C_GOLD if use_base else "#4a3f28", width=1.0)
-            kx = tx + (12 if use_base else 2)
-            self._poly(kx, ty + 2, kx + 8, ty + 12, 3, fill=C_GOLD_BRIGHT if use_base else "#8d8374", outline="")
-            self._text(start_x + 30.0, gy + gh / 2, label_text, FONT_FAMILY, 12, BODY_FG, anchor="w")
-            self._region(gx, gy, gx + gw, gy + gh, self._toggle_base)
+        # Для плиток и валюты поиск всегда идёт по выбранной базе — переключатель «База» скрыт.
+        is_currency = getattr(self, "_is_currency", False) or self._meta.get("rarity") == "currency"
+        if not getattr(self, "_is_tablet", False) and not is_currency:
+            self._draw_meta_toggle(
+                "База" if ru else "Base", 353, label_y, 314, field_y, 78, 28,
+                bool(self._meta.get("base", False)), self._toggle_base, ru,
+            )
+
+        self._draw_meta_toggle(
+            "Неопознан" if ru else "Unidentified", 442, label_y, 398, field_y, 88, 28,
+            bool(self._meta.get("unidentified", False)), self._toggle_unidentified, ru,
+        )
         hy = y0 + META_H
         if self._has_weapon:
             hy = self._draw_weapon_row(hy, ru)
-        self._text(42, hy + 12, "Модификатор" if ru else "Modifier", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
-        self._text(352, hy + 12, "от" if ru else "from", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-        self._text(408, hy + 12, "до" if ru else "to", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-        self._text(460, hy + 12, "Раскол" if ru else "Fractured", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
+        if getattr(self, "_is_trial", False):
+            self._text(TRIAL_NAME_X, hy + 12, "Предмет" if ru else "Item", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
+            self._text(TRIAL_BASE_X, hy + 12, "База" if ru else "Base", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
+            self._text(TRIAL_PRICE_RIGHT, hy + 12, "Цена" if ru else "Price", FONT_FAMILY, 10, MUTED_FG, anchor="e", weight="semibold")
+        else:
+            self._text(42, hy + 12, "Модификатор" if ru else "Modifier", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
+            self._text(352, hy + 12, "от" if ru else "from", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
+            self._text(408, hy + 12, "до" if ru else "to", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
+            self._text(460, hy + 12, "Раскол" if ru else "Fractured", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
         self._line(12, hy + TABLE_HEAD_H - 1, MODS_COL_W - 12, hy + TABLE_HEAD_H - 1, C_SEP, 1.0)
 
     def _draw_weapon_row(self, top: float, ru: bool) -> float:
@@ -2526,10 +2601,66 @@ class ModMenuWindow:
     def _subtitle_placeholder(self) -> str:
         return "Прайс-чек модов" if self._language == "ru" else "Mod price check"
 
+    def _draw_trial_rows(self) -> None:
+        rows_top = self._rows_top
+        area_h = self._rows_area_h
+        scroll = min(self._scroll, self._scroll_max)
+        ru = self._language == "ru"
+        entries = self._trial_layout_geometry()
+        if not entries:
+            self._text(
+                MODS_COL_W / 2, rows_top + area_h / 2,
+                ("Нет данных" if ru else "No data"),
+                FONT_FAMILY, 13, MUTED_FG, anchor="center",
+            )
+            return
+        bottom = scroll + area_h + 0.5
+        row_index = 0
+        for top, height, group, row in entries:
+            if top + height < scroll:
+                continue
+            if top >= bottom:
+                break
+            y0 = rows_top + top - scroll
+            y1 = y0 + height
+            if row is None:
+                self._text(14, y0 + height / 2.0, str(group), FONT_FAMILY, 9.5, MUTED_FG, anchor="w", weight="semibold")
+                continue
+            if y0 < rows_top - 0.5 or y1 > rows_top + area_h + 0.5:
+                continue
+            if row_index % 2 == 1:
+                self._poly(12, y0, MODS_COL_W - 12, y1, 0, fill="#0f1319", outline="", width=0)
+            self._line(12, y1, MODS_COL_W - 12, y1, "#272219", 1.0)
+            mid = (y0 + y1) / 2.0
+            name = str(row.get("name") or "")
+            base = str(row.get("base") or "")
+            self._text(TRIAL_NAME_X, mid, self._fit_width(name, 176, 11.0, "normal"), FONT_FAMILY, 11.0, FG_TEXT, anchor="w")
+            if base:
+                self._text(TRIAL_BASE_X, mid, self._fit_width(base, 104, 10.0, "normal"), FONT_FAMILY, 10.0, MUTED_FG, anchor="w")
+            price = str(row.get("price") or "").strip()
+            found = bool(row.get("found")) or bool(price)
+            if not price:
+                price = "…" if getattr(self, "_trial_searching", False) else "—"
+            self._text(
+                TRIAL_PRICE_RIGHT,
+                mid,
+                self._fit_width(price, 150, 11.0, "semibold" if found else "normal"),
+                FONT_FAMILY,
+                11.0,
+                FG_TEXT if found else MUTED_FG,
+                anchor="e",
+                weight="semibold" if found else "normal",
+            )
+            row_index += 1
+
     def _draw_rows(self) -> None:
         rows_top = self._rows_top
         area_h = self._rows_area_h
         scroll = min(self._scroll, self._scroll_max)
+
+        if getattr(self, "_is_trial", False):
+            self._draw_trial_rows()
+            return
 
         if not self._options:
             self._text(
@@ -2950,11 +3081,17 @@ class ModMenuWindow:
                 level = int(raw_level)
             except ValueError:
                 level = None
+        is_currency = self._meta.get("rarity") == "currency"
         payload = {
             "level": level,
             "rarity": self._meta.get("rarity") or "rare",
             "corrupted": bool(self._meta.get("corrupted")),
-            "base": True if getattr(self, "_is_tablet", False) else bool(self._meta.get("base", False)),
+            "base": True if (
+                getattr(self, "_is_tablet", False)
+                or getattr(self, "_is_currency", False)
+                or is_currency
+            ) else bool(self._meta.get("base", False)),
+            "unidentified": bool(self._meta.get("unidentified", False)),
             "tablet": bool(getattr(self, "_is_tablet", False)),
         }
         dps_vars = getattr(self, "_dps_vars", None) or {}
@@ -3039,6 +3176,32 @@ class ModMenuWindow:
     def post_result(self, result) -> None:
         try:
             self._queue.put(result)
+        except Exception:
+            pass
+
+    def post_trial_rows(self, rows, status: str = "", searching: bool = False) -> None:
+        try:
+            self._queue.put({
+                "__trial_rows__": True,
+                "rows": list(rows or []),
+                "status": str(status or ""),
+                "searching": bool(searching),
+            })
+        except Exception:
+            pass
+
+    def _apply_trial_rows(self, rows, status: str = "", searching: bool = False) -> None:
+        if getattr(self, "_closed", False):
+            return
+        self._trial_rows = [row for row in (rows or []) if isinstance(row, dict)]
+        self._is_trial = bool(self._trial_rows)
+        self._trial_status = str(status or "")
+        self._trial_searching = bool(searching)
+        new_h = self._layout_height()
+        self._scroll_max = max(0.0, new_h - self._rows_area_h)
+        self._scroll = min(self._scroll, self._scroll_max)
+        try:
+            self._render()
         except Exception:
             pass
 
@@ -3130,7 +3293,13 @@ class ModMenuWindow:
             return
         try:
             while True:
-                self._apply_result(self._queue.get_nowait())
+                item = self._queue.get_nowait()
+                if isinstance(item, dict) and item.get("__trial_rows__"):
+                    self._apply_trial_rows(
+                        item.get("rows"), item.get("status", ""), item.get("searching", False)
+                    )
+                else:
+                    self._apply_result(item)
         except queue.Empty:
             pass
         except Exception:

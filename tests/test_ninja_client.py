@@ -240,3 +240,107 @@ def test_fetch_snapshot_ignores_old_items_and_etags_from_other_league(tmp_path):
     assert "If-None-Match" not in session.calls[0]["headers"]
     etags = json.loads((tmp_path / "etags.json").read_text(encoding="utf-8"))
     assert etags == {"New": {"Currency": '"e2"'}}
+
+
+UNIQUE_SAMPLE = {
+    "lines": [
+        {
+            "detailsId": "temporalis-silk-robe",
+            "name": "Temporalis",
+            "baseType": "Silk Robe",
+            "icon": "https://x/temporalis.png",
+            "primaryValue": 2565,
+            "listingCount": 36,
+            "corrupted": False,
+        },
+        {
+            "detailsId": "temporalis-runemastered-silk-robe",
+            "name": "Temporalis",
+            "baseType": "Runemastered Silk Robe",
+            "icon": "https://x/temporalis2.png",
+            "primaryValue": 2800,
+            "listingCount": 1,
+            "corrupted": False,
+        },
+        {
+            "detailsId": "zero",
+            "name": "Zero",
+            "baseType": "Ring",
+            "primaryValue": 0,
+        },
+    ]
+}
+
+
+def test_parse_unique_overview_extracts_unique_prices():
+    items = nc.parse_unique_overview(UNIQUE_SAMPLE, "UniqueArmours")
+    assert set(items) == {"temporalis-silk-robe", "temporalis-runemastered-silk-robe"}
+    item = items["temporalis-silk-robe"]
+    assert item["name_en"] == "Temporalis"
+    assert item["base_type"] == "Silk Robe"
+    assert item["price_div"] == 2565.0
+    assert item["listing_count"] == 36
+    assert item["category"] == "UniqueArmours"
+    assert item["corrupted"] is False
+
+
+def test_fetch_unique_snapshot_saves_cache_and_reuses_etag_on_304(tmp_path):
+    session = FakeSession([FakeResponse(200, UNIQUE_SAMPLE, headers={"ETag": '"u1"'})])
+    snap = nc.fetch_unique_snapshot(
+        "Conquerors of Wraeclast",
+        tmp_path,
+        categories=["UniqueArmours"],
+        session=session,
+    )
+    assert set(snap["items"]) == {"temporalis-silk-robe", "temporalis-runemastered-silk-robe"}
+    assert snap["etags"] == {"UniqueArmours": '"u1"'}
+    saved = nc.load_unique_snapshot(tmp_path)
+    assert saved["items"] == snap["items"]
+
+    session2 = FakeSession([FakeResponse(304)])
+    snap2 = nc.fetch_unique_snapshot(
+        "Conquerors of Wraeclast",
+        tmp_path,
+        categories=["UniqueArmours"],
+        session=session2,
+    )
+    assert session2.calls[0]["headers"].get("If-None-Match") == '"u1"'
+    assert snap2["items"] == snap["items"]
+
+
+def test_get_unique_prices_uses_fresh_cache_without_network(tmp_path):
+    nc.save_unique_snapshot(tmp_path, {
+        "league": "L",
+        "version": nc.UNIQUE_SNAPSHOT_VERSION,
+        "fetched_at": 1000.0,
+        "categories": ["UniqueArmours"],
+        "etags": {},
+        "items": {"temporalis-silk-robe": {"name_en": "Temporalis", "base_type": "Silk Robe", "price_div": 1.0}},
+    })
+
+    def boom(*a, **k):
+        raise AssertionError("network must not be called")
+
+    snap = nc.get_unique_prices("L", tmp_path, ["UniqueArmours"], max_age_minutes=30, now=1000.0 + 60, fetch=boom)
+    assert "temporalis-silk-robe" in snap["items"]
+
+
+def test_get_unique_prices_falls_back_to_stale_cache_on_failure(tmp_path):
+    old = {
+        "league": "L",
+        "version": nc.UNIQUE_SNAPSHOT_VERSION,
+        "fetched_at": 1000.0,
+        "categories": ["UniqueArmours"],
+        "etags": {},
+        "items": {"temporalis-silk-robe": {"name_en": "Temporalis", "base_type": "Silk Robe", "price_div": 1.0}},
+    }
+    nc.save_unique_snapshot(tmp_path, old)
+    snap = nc.get_unique_prices(
+        "L",
+        tmp_path,
+        ["UniqueArmours"],
+        max_age_minutes=30,
+        now=1000.0 + 9999,
+        fetch=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")),
+    )
+    assert snap["items"] == old["items"]

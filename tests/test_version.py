@@ -125,14 +125,14 @@ def test_move_unreleased_returns_false_when_empty_or_missing(tmp_path):
     assert build_release.changelog_notes("9.9.9", path) == ""
 
 
-def test_project_changelog_lists_changes_without_versions():
+def test_project_changelog_has_versions_and_release_notes():
     changelog = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
     assert changelog.exists()
     text = changelog.read_text(encoding="utf-8")
-    assert "## Все изменения" in text
-    assert not [line for line in text.splitlines() if line.startswith("## [")]
-    assert "## [0.1." not in text
-    assert build_release.changelog_notes("0.1.68", changelog).startswith("- ")
+    assert "## [Unreleased]" in text
+    assert "## [0.1." in text
+    notes = build_release.changelog_notes("0.1.124", changelog)
+    assert notes.startswith("### ")
 
 
 def test_publish_github_release_creates_or_uploads(monkeypatch, tmp_path):

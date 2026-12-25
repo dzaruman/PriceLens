@@ -10,6 +10,7 @@ from pricelens.version import __version__
 
 USER_AGENT = f"PriceLens/{__version__} (+https://github.com/dzaruman/PriceLens)"
 OVERVIEW_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
+ITEM_OVERVIEW_URL = "https://poe.ninja/poe2/api/economy/stash/current/item/overview"
 LEAGUES_URL = "https://poe.ninja/poe2/api/economy/leagues"
 CATEGORIES = [
     "Currency",
@@ -34,6 +35,14 @@ _ETAGS_FILE = "etags.json"
 # Версия схемы снимка: 2 — категория предмета берётся из запрошенного типа
 # (SoulCores, Idols и т. п.), а не из метаданных poe.ninja.
 SNAPSHOT_VERSION = 2
+_UNIQUE_SNAPSHOT_FILE = "unique_prices.json"
+UNIQUE_SNAPSHOT_VERSION = 1
+UNIQUE_OVERVIEW_CATEGORIES = (
+    "UniqueArmours",
+    "UniqueAccessories",
+    "UniqueJewels",
+    "UniqueSanctumRelics",
+)
 
 
 def _read_json(path: Path) -> dict | None:
@@ -106,8 +115,54 @@ def parse_overview(data: dict, category: str) -> tuple[dict[str, dict], dict[str
     return items, rates
 
 
+def parse_unique_overview(data: dict, category: str) -> dict[str, dict]:
+    """Уникальные предметы из stash item overview poe.ninja (цены в divine)."""
+    data = data if isinstance(data, dict) else {}
+    items: dict[str, dict] = {}
+    for line in data.get("lines") or []:
+        if not isinstance(line, dict):
+            continue
+        name = str(line.get("name") or "").strip()
+        base = str(line.get("baseType") or "").strip()
+        details_id = str(line.get("detailsId") or "").strip()
+        raw_price = line.get("primaryValue")
+        if raw_price is None:
+            continue
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0:
+            continue
+        item_id = details_id or f"{category}:{name}:{base}".lower()
+        try:
+            listing_count = int(line.get("listingCount") or 0)
+        except (TypeError, ValueError):
+            listing_count = 0
+        items[item_id] = {
+            "id": item_id,
+            "details_id": details_id,
+            "name_en": name,
+            "base_type": base,
+            "category": category,
+            "image": line.get("icon") or "",
+            "listing_count": listing_count,
+            "corrupted": bool(line.get("corrupted")),
+            "price_div": price,
+        }
+    return items
+
+
 def load_snapshot(cache_dir: str | Path) -> dict | None:
     return _read_json(Path(cache_dir) / _SNAPSHOT_FILE)
+
+
+def load_unique_snapshot(cache_dir: str | Path) -> dict | None:
+    return _read_json(Path(cache_dir) / _UNIQUE_SNAPSHOT_FILE)
+
+
+def save_unique_snapshot(cache_dir: str | Path, snapshot: dict) -> None:
+    _write_json_atomic(Path(cache_dir) / _UNIQUE_SNAPSHOT_FILE, snapshot)
 
 
 def save_snapshot(cache_dir: str | Path, snapshot: dict) -> None:
@@ -159,8 +214,9 @@ def _save_etags(cache_dir: Path, league: str, etags: dict[str, str]) -> None:
     _write_json_atomic(cache_dir / _ETAGS_FILE, data)
 
 
-def fetch_overview(
+def _fetch_overview(
     session,
+    url: str,
     league: str,
     category: str,
     etag: str | None = None,
@@ -176,7 +232,7 @@ def fetch_overview(
 
     for attempt in range(2):
         try:
-            response = session.get(OVERVIEW_URL, params=params, headers=headers, timeout=timeout)
+            response = session.get(url, params=params, headers=headers, timeout=timeout)
         except requests.RequestException:
             return 0, None, None
 
@@ -199,6 +255,30 @@ def fetch_overview(
             continue
         return 0, None, None
     return 0, None, None
+
+
+def fetch_overview(
+    session,
+    league: str,
+    category: str,
+    etag: str | None = None,
+    timeout: int = 15,
+    sleep=time.sleep,
+) -> tuple[int, str | None, dict | None]:
+    return _fetch_overview(session, OVERVIEW_URL, league, category, etag=etag, timeout=timeout, sleep=sleep)
+
+
+def fetch_item_overview(
+    session,
+    league: str,
+    category: str,
+    etag: str | None = None,
+    timeout: int = 15,
+    sleep=time.sleep,
+) -> tuple[int, str | None, dict | None]:
+    return _fetch_overview(
+        session, ITEM_OVERVIEW_URL, league, category, etag=etag, timeout=timeout, sleep=sleep
+    )
 
 
 def fetch_snapshot(
@@ -273,6 +353,117 @@ def fetch_snapshot(
         "items": items,
     }
     save_snapshot(cache_dir, snapshot)
+    return snapshot
+
+
+def fetch_unique_snapshot(
+    league: str,
+    cache_dir: str | Path,
+    categories=None,
+    session=None,
+    sleep=time.sleep,
+) -> dict:
+    """Снимок цен уникальных предметов из stash item overview poe.ninja."""
+    cache_dir = Path(cache_dir)
+    cats = [str(cat) for cat in (categories or UNIQUE_OVERVIEW_CATEGORIES) if cat]
+    stored = load_unique_snapshot(cache_dir)
+    old = (
+        stored
+        if isinstance(stored, dict)
+        and str(stored.get("league") or "") == league
+        and stored.get("version") == UNIQUE_SNAPSHOT_VERSION
+        else None
+    )
+    old_items = old.get("items") if isinstance(old, dict) and isinstance(old.get("items"), dict) else {}
+    old_etags = old.get("etags") if isinstance(old, dict) and isinstance(old.get("etags"), dict) else {}
+    new_etags = dict(old_etags)
+    items: dict[str, dict] = {}
+    any_ok = False
+
+    if session is None:
+        session = requests.Session()
+
+    for cat in cats:
+        status, etag, data = fetch_item_overview(session, league, cat, etag=old_etags.get(cat), sleep=sleep)
+        if status == 200 and isinstance(data, dict):
+            items.update(parse_unique_overview(data, cat))
+            if etag:
+                new_etags[cat] = etag
+            else:
+                new_etags.pop(cat, None)
+            any_ok = True
+        else:
+            if status == 304:
+                any_ok = True
+            for key, item in old_items.items():
+                if isinstance(item, dict) and item.get("category") == cat:
+                    items[key] = item
+
+    if not any_ok and old is not None:
+        return old
+
+    snapshot = {
+        "league": league,
+        "version": UNIQUE_SNAPSHOT_VERSION,
+        "fetched_at": time.time(),
+        "categories": list(cats),
+        "etags": new_etags,
+        "items": items,
+    }
+    save_unique_snapshot(cache_dir, snapshot)
+    return snapshot
+
+
+def get_unique_prices(
+    league: str,
+    cache_dir: str | Path,
+    categories=None,
+    max_age_minutes: int = 30,
+    session=None,
+    now: float | None = None,
+    fetch=fetch_unique_snapshot,
+) -> dict:
+    """Цены уникальных предметов poe.ninja с кэшем и запасным старым снимком."""
+    now = time.time() if now is None else now
+    cats = [str(cat) for cat in (categories or UNIQUE_OVERVIEW_CATEGORIES) if cat]
+    old = load_unique_snapshot(cache_dir)
+    valid_old = (
+        isinstance(old, dict)
+        and str(old.get("league") or "") == league
+        and old.get("version") == UNIQUE_SNAPSHOT_VERSION
+    )
+    if valid_old:
+        stored_cats = set(old.get("categories") or [])
+        try:
+            fetched_at = float(old.get("fetched_at"))
+        except (TypeError, ValueError):
+            fetched_at = None
+        if (
+            set(cats).issubset(stored_cats)
+            and fetched_at is not None
+            and 0 <= now - fetched_at < max_age_minutes * 60
+        ):
+            return old
+
+    try:
+        snapshot = fetch(league, cache_dir, categories=cats, session=session)
+    except Exception:
+        snapshot = None
+
+    if not isinstance(snapshot, dict) or not snapshot.get("items"):
+        if valid_old and old.get("items"):
+            return old
+        return {
+            "league": league,
+            "version": UNIQUE_SNAPSHOT_VERSION,
+            "fetched_at": now,
+            "categories": cats,
+            "etags": {},
+            "items": {},
+        }
+
+    if not snapshot.get("league"):
+        snapshot["league"] = league
     return snapshot
 
 

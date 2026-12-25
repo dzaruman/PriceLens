@@ -1015,6 +1015,89 @@ def test_apply_result_partial_keeps_searching_and_updates_rows():
     ]
 
 
+def test_mod_menu_trial_rows_replace_mods_list_and_layout_height():
+    from pricelens import mod_menu
+    from pricelens.trial_uniques import TRIAL_CHAOS, TRIAL_SEKHEMAS, trial_rows
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._is_trial = True
+    menu._trial_rows = trial_rows(TRIAL_CHAOS, None, "ru")
+    entries = menu._trial_layout_geometry()
+    assert len(entries) == 6
+    assert entries[0][2] == "Уникальные предметы"
+    assert entries[0][3] is None
+    assert menu._layout_height() == mod_menu.TRIAL_GROUP_H + 5 * mod_menu.TRIAL_ROW_H
+
+    menu._trial_rows = trial_rows(TRIAL_SEKHEMAS, None, "ru")
+    entries = menu._trial_layout_geometry()
+    groups = [entry[2] for entry in entries if entry[3] is None]
+    assert groups == ["Уникальные предметы", "Уникальные реликвии"]
+    assert menu._layout_height() == 2 * mod_menu.TRIAL_GROUP_H + 14 * mod_menu.TRIAL_ROW_H
+
+
+def test_mod_menu_apply_trial_rows_updates_prices_and_scroll():
+    from pricelens import mod_menu
+    from pricelens.trial_uniques import TRIAL_CHAOS, trial_rows
+
+    snapshot = {"items": {"g": {"name_en": "Glimpse of Chaos", "base_type": "Tribal Mask", "price_div": 0.5}}}
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._closed = False
+    menu._trial_rows = []
+    menu._is_trial = False
+    menu._trial_status = ""
+    menu._trial_searching = True
+    menu._scroll = 10.0
+    menu._scroll_max = 0.0
+    menu._rows_area_h = 100.0
+    rendered = []
+    menu._render = lambda: rendered.append(True)
+    rows = trial_rows(TRIAL_CHAOS, snapshot, "ru", lambda value: f"{value} div")
+    menu._apply_trial_rows(rows, status="", searching=False)
+    assert menu._is_trial is True
+    assert [row["price"] for row in menu._trial_rows] == ["0.5 div", "", "", "", ""]
+    assert menu._trial_searching is False
+    assert menu._scroll_max == menu._layout_height() - 100.0
+    assert menu._scroll == min(10.0, menu._scroll_max)
+    assert rendered
+
+
+def test_mod_menu_draw_trial_rows_puts_price_next_to_each_item():
+    from pricelens import mod_menu
+    from pricelens.trial_uniques import TRIAL_CHAOS, trial_rows
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._scale = 1.0
+    menu._fonts = {}
+    menu._p = lambda value: max(1, int(round(value)))
+    menu._rows_top = 138.0
+    menu._rows_area_h = 500.0
+    menu._scroll = 0.0
+    menu._scroll_max = 0.0
+    menu._is_trial = True
+    menu._trial_searching = False
+    menu._trial_rows = trial_rows(TRIAL_CHAOS, None, "ru", lambda value: f"{value} div")
+    calls = []
+    menu._text = lambda x, y, text, family, size, fill, anchor="nw", weight="normal", width=None: calls.append(
+        (x, anchor, str(text))
+    )
+    menu._poly = lambda *a, **k: None
+    menu._line = lambda *a, **k: None
+    menu._fit_width = lambda text, max_w, size=15.5, weight="bold": str(text)
+    menu._draw_trial_rows()
+    names = [text for x, anchor, text in calls if x == mod_menu.TRIAL_NAME_X]
+    prices = [text for x, anchor, text in calls if x == mod_menu.TRIAL_PRICE_RIGHT]
+    assert names == [
+        "Взгляд хаоса",
+        "Кузня ненависти",
+        "Махинации Махушотля",
+        "Былой блеск",
+        "Зарождение Зерфи",
+    ]
+    assert len(prices) == 5
+    assert all(anchor == "e" for x, anchor, text in calls if x == mod_menu.TRIAL_PRICE_RIGHT)
+
+
 def test_meta_payload_includes_base_toggle():
     from pricelens import mod_menu
 
@@ -1044,6 +1127,47 @@ def test_meta_payload_base_search_disabled_by_default():
     menu._schedule_auto_search = lambda: None
     menu._toggle_base()
     assert menu._meta["base"] is True
+
+
+def test_meta_payload_includes_unidentified_toggle():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._meta = {"level": "77", "rarity": "rare", "corrupted": False, "base": False}
+    menu._dps_vars = {}
+    assert menu.meta_payload()["unidentified"] is False
+    menu._render = lambda: None
+    menu._schedule_auto_search = lambda: None
+    menu._toggle_unidentified()
+    assert menu._meta["unidentified"] is True
+    assert menu.meta_payload()["unidentified"] is True
+    menu._toggle_unidentified()
+    assert menu._meta["unidentified"] is False
+    assert menu.meta_payload()["unidentified"] is False
+
+
+def test_currency_mod_menu_keeps_currency_rarity_and_forces_base():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._meta = {"level": "81", "rarity": "currency", "corrupted": False, "base": False}
+    menu._dps_vars = {}
+    assert menu._rarity_label() == "Валюта"
+    payload = menu.meta_payload()
+    assert payload["rarity"] == "currency"
+    assert payload["base"] is True
+
+    menu._render = lambda: None
+    menu._schedule_auto_search = lambda: None
+    menu._toggle_base()
+    assert menu._meta["base"] is False
+    assert menu.meta_payload()["base"] is True
+
+    menu._set_rarity("rare")
+    assert menu._meta["rarity"] == "currency"
+    menu._cycle_rarity()
+    assert menu._meta["rarity"] == "currency"
 
 
 def test_tablet_mod_menu_forces_base_and_hides_base_toggle():

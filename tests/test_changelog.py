@@ -94,9 +94,12 @@ def test_project_changelog_is_parseable_and_release_ships_it():
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     entries = load_changelog(ROOT / "CHANGELOG.md")
     assert entries
-    assert [entry["version"] for entry in entries] == ["Все изменения"]
-    assert not [line for line in text.splitlines() if line.startswith("## [")]
-    items = entries[0]["groups"][0]["items"]
-    assert len(items) > 50
+    latest = entries[0]
+    assert latest["version"][:1].isdigit()
+    assert latest["date"]
+    assert latest["groups"]
+    items = [item for group in latest["groups"] for item in group["items"]]
+    assert items
     assert all(item.strip() for item in items)
+    assert any("## [" in line for line in text.splitlines())
     assert "CHANGELOG.md" in build_release.RUNTIME_DATA

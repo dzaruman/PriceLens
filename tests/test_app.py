@@ -790,6 +790,19 @@ def test_match_clipboard_item_finds_soul_core_and_idol_by_name_only():
     assert match_clipboard_item(idol, d, 0.88) == "idol-of-alira"
 
 
+def test_quick_scan_log_name_formats_item_names():
+    from pricelens.app import quick_scan_log_name
+    from pricelens.item_text import parse_item_text
+
+    rare = parse_item_text(
+        "Класс предмета: Кольца\nРедкость: Редкий\nГибельный вихрь\nЗолотое кольцо\n"
+    )
+    assert quick_scan_log_name(rare) == "Гибельный вихрь (Золотое кольцо)"
+    gem = parse_item_text("Класс предмета: Камни умений\nРедкость: Камень\nВеризиевые проявления\n")
+    assert quick_scan_log_name(gem) == "Веризиевые проявления"
+    assert quick_scan_log_name(None, "Сфера возвышения") == "Сфера возвышения"
+
+
 def test_match_clipboard_item_ignores_unknown_and_mod_items():
     d = Dictionary({"exalted": "Сфера возвышения"})
     rare = (
