@@ -500,6 +500,16 @@ def quick_scan_log_name(item, fallback: str = "") -> str:
     return base or name or fallback_text
 
 
+def is_tablet_item(item) -> bool:
+    """Плитка ли предмет: только у плиток скрыт уровень и свои настройки прайс-чека."""
+    if item is None:
+        return False
+    return (
+        getattr(item, "uses_remaining", None) is not None
+        or resolve_category(item) == "map.tablet"
+    )
+
+
 def scale_for_resolution(height: int, base_height: int = BASE_OCR_HEIGHT, width: int = 0) -> float:
     """Масштаб OCR под разрешение экрана: на 1080p тултип мельче, чем на 1440p."""
     try:
@@ -1204,11 +1214,12 @@ def run(config_path: str = "config.json") -> None:
             overlay.hide()
         reset_show()
         lang = "en" if engine.language() == "en" else "ru"
+        is_tablet = is_tablet_item(item)
         try:
             window = ListingWindow(
                 overlay.root,
                 language=lang,
-                is_tablet=True,
+                is_tablet=is_tablet,
                 on_close=tablet_window_closed,
                 on_open_search=lambda: open_url(
                     str(getattr(tablet_trade_state.get("window"), "_search_url", "") or "")
@@ -1216,7 +1227,7 @@ def run(config_path: str = "config.json") -> None:
                 on_search=None,
             )
         except Exception as exc:
-            print(f"Не удалось открыть окно цен плитки: {exc}", file=sys.stderr)
+            print(f"Не удалось открыть окно цен: {exc}", file=sys.stderr)
             return False
         result_queue: queue.Queue = queue.Queue()
         try:
@@ -1236,7 +1247,7 @@ def run(config_path: str = "config.json") -> None:
             window.set_geometry(int(x), int(y))
             window.show()
         except Exception as exc:
-            print(f"Не удалось показать окно цен плитки: {exc}", file=sys.stderr)
+            print(f"Не удалось показать окно цен: {exc}", file=sys.stderr)
             try:
                 window.close()
             except Exception:
@@ -1250,6 +1261,7 @@ def run(config_path: str = "config.json") -> None:
             "rarity": item.rarity or "normal",
             "corrupted": bool(item.corrupted),
             "unidentified": not bool(getattr(item, "identified", True)),
+            "tablet": is_tablet,
             "base": True,
         }
 
@@ -1267,7 +1279,7 @@ def run(config_path: str = "config.json") -> None:
                     on_progress=result_queue.put,
                 )
             except Exception as exc:
-                print(f"Ошибка поиска плитки в trade2: {exc}", file=sys.stderr)
+                print(f"Ошибка поиска в trade2: {exc}", file=sys.stderr)
                 result = ModPriceResult(error="failed")
             result_queue.put(result)
 

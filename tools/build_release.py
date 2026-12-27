@@ -6,6 +6,7 @@
     python tools/build_release.py --publish  # после сборки загрузить zip в GitHub Releases
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -190,6 +191,53 @@ def create_release_zip(release_dir: Path, zip_path: Path) -> Path:
     return zip_path
 
 
+def swap_directory(staged: Path, target: Path) -> None:
+    """Заменить папку target заранее подготовленной staged, не ломая target при ошибке.
+
+    Если target занята (например, из неё запущен PriceLens.exe), переименование
+    завершится ошибкой OSError, а прежняя папка останется на месте целиком.
+    """
+    staged = Path(staged)
+    target = Path(target)
+    backup = target.with_name(f".{target.name}.old-{os.getpid()}")
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+    if not target.exists():
+        staged.rename(target)
+        return
+    target.rename(backup)
+    try:
+        staged.rename(target)
+    except OSError:
+        backup.rename(target)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+    if backup.exists():
+        print(
+            f"Старая папка релиза осталась: {backup} — удалите её вручную после закрытия PriceLens.",
+            file=sys.stderr,
+        )
+
+
+def install_release_dir(built_dir: Path, release_dir: Path, runtime_root: Path) -> list[str]:
+    """Подготовить релиз во временной папке и безопасно заменить им папку релиза."""
+    built_dir = Path(built_dir)
+    release_dir = Path(release_dir)
+    runtime_root = Path(runtime_root)
+    release_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = release_dir.with_name(f".{release_dir.name}.new-{os.getpid()}")
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        shutil.copytree(built_dir, staging)
+        copied = copy_runtime_data(runtime_root, staging)
+        swap_directory(staging, release_dir)
+        return copied
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 def publish_github_release(
     version: str,
     zip_path: Path,
@@ -292,25 +340,45 @@ def build(bump: bool = True, publish: bool = False, repo: str = DEFAULT_UPDATE_R
 
     RELEASES_DIR.mkdir(parents=True, exist_ok=True)
     release_dir = RELEASES_DIR / f"PriceLens-v{version}"
-    if release_dir.exists():
-        shutil.rmtree(release_dir)
-    shutil.copytree(built_dir, release_dir)
-    copied_runtime = copy_runtime_data(ROOT, release_dir)
+    try:
+        copied_runtime = install_release_dir(built_dir, release_dir, ROOT)
+    except OSError as exc:
+        rollback()
+        print(
+            f"Не удалось заменить папку релиза {release_dir}: {exc}. "
+            "Если из неё запущен PriceLens.exe, закройте его и повторите сборку; прежняя папка не тронута.",
+            file=sys.stderr,
+        )
+        return 1
     (RELEASES_DIR / "latest.txt").write_text(release_dir.name + "\n", encoding="utf-8")
     zip_path = create_release_zip(release_dir, RELEASES_DIR / f"{release_dir.name}.zip")
 
     root_exe = ROOT / EXE_NAME
     root_internal = ROOT / "_internal"
     built_internal = built_dir / "_internal"
+    staged_exe = ROOT / f".{EXE_NAME}.new-{os.getpid()}"
+    staged_internal = ROOT / f"._internal.new-{os.getpid()}"
     try:
-        if root_internal.exists():
-            shutil.rmtree(root_internal)
-        shutil.copy2(built_exe, root_exe)
+        shutil.copy2(built_exe, staged_exe)
         if built_internal.exists():
-            shutil.copytree(built_internal, root_internal)
+            if staged_internal.exists():
+                shutil.rmtree(staged_internal)
+            shutil.copytree(built_internal, staged_internal)
+        os.replace(staged_exe, root_exe)
+        if staged_internal.exists():
+            swap_directory(staged_internal, root_internal)
         root_note = "корневой запускатор PriceLens.exe (+ _internal) обновлён"
     except OSError as exc:
         root_note = f"корневой запускатор не обновлён ({exc.__class__.__name__}: возможно, запущен exe)"
+    finally:
+        for leftover in (staged_exe, staged_internal):
+            if leftover.is_dir():
+                shutil.rmtree(leftover, ignore_errors=True)
+            elif leftover.exists():
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
 
     size_mb = _dir_size_mb(release_dir)
     zip_mb = zip_path.stat().st_size / (1024 * 1024)

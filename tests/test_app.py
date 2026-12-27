@@ -14,6 +14,7 @@ from pricelens.app import (
     filter_lines_in_rect,
     format_updated_at,
     hover_step,
+    is_tablet_item,
     match_clipboard_item,
     match_lines,
     plate_links,
@@ -46,6 +47,31 @@ SNAP = {
         "chaos": {"id": "chaos", "name_en": "Chaos Orb", "category": "Currency", "image": "", "details_id": "chaos-orb", "price_div": 0.05},
     },
 }
+
+
+def test_is_tablet_item_is_true_only_for_tablets():
+    from pricelens.item_text import parse_item_text
+
+    tablet = parse_item_text(
+        "Класс предмета: Плитки\n"
+        "Редкость: Редкий\n"
+        "Фантастический эдикт\n"
+        "Плитка Экспедиции\n"
+        "--------\n"
+        "Осталось зарядов - 10\n"
+    )
+    ring = parse_item_text(
+        "Класс предмета: Кольца\n"
+        "Редкость: Редкий\n"
+        "Тестовое кольцо\n"
+        "Золотое кольцо\n"
+        "--------\n"
+        "Уровень предмета: 82\n"
+    )
+    assert tablet is not None and ring is not None
+    assert is_tablet_item(tablet) is True
+    assert is_tablet_item(ring) is False
+    assert is_tablet_item(None) is False
 
 
 def test_price_engine_formats_items_and_skips_unknown_and_zero(tmp_path):

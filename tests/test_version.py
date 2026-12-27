@@ -89,6 +89,53 @@ def test_create_release_zip_packs_app_and_skips_logs(tmp_path):
     }
 
 
+def test_install_release_dir_replaces_existing_release(tmp_path):
+    project = tmp_path / "project"
+    (project / "assets").mkdir(parents=True)
+    (project / "assets" / "app.png").write_bytes(b"png")
+    built = tmp_path / "dist"
+    (built / "_internal").mkdir(parents=True)
+    (built / "PriceLens.exe").write_bytes(b"new exe")
+    (built / "_internal" / "data.bin").write_bytes(b"new data")
+    release = tmp_path / "releases" / "PriceLens-v0.3.0"
+    release.mkdir(parents=True)
+    (release / "old.txt").write_text("old", encoding="utf-8")
+
+    copied = build_release.install_release_dir(built, release, project)
+
+    assert copied == ["assets"]
+    assert (release / "PriceLens.exe").read_bytes() == b"new exe"
+    assert (release / "assets" / "app.png").read_bytes() == b"png"
+    assert not (release / "old.txt").exists()
+
+
+def test_install_release_dir_keeps_old_release_when_target_is_locked(tmp_path, monkeypatch):
+    built = tmp_path / "dist"
+    built.mkdir()
+    (built / "PriceLens.exe").write_bytes(b"new")
+    release = tmp_path / "releases" / "PriceLens-v0.3.0"
+    release.mkdir(parents=True)
+    (release / "PriceLens.exe").write_bytes(b"old")
+    (release / "keep.txt").write_text("old", encoding="utf-8")
+
+    original_rename = Path.rename
+
+    def fake_rename(self, target):
+        if self == release:
+            raise PermissionError("locked")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fake_rename)
+
+    import pytest
+
+    with pytest.raises(PermissionError):
+        build_release.install_release_dir(built, release, tmp_path / "project")
+    assert (release / "PriceLens.exe").read_bytes() == b"old"
+    assert (release / "keep.txt").read_text(encoding="utf-8") == "old"
+    assert not list((tmp_path / "releases").glob(".*.new-*"))
+
+
 SAMPLE_CHANGELOG = """# История изменений
 
 ## [Unreleased]
