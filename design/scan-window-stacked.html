@@ -1,0 +1,1060 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет · подробное сканирование — свойства сверху, лоты снизу</title>
+<style>
+  :root {
+    --bg-page: #07090d;
+    --bg-panel: #12141c;
+    --bg-dark: #080d12;
+    --bg-row-alt: #0f1319;
+    --gold: #ab8650;
+    --gold-bright: #e8c684;
+    --gold-dim: #54442a;
+    --line: #2a2214;
+    --line-soft: #1d2330;
+    --card-line: #3d3220;
+    --fg: #eef2f7;
+    --name: #f0d39a;
+    --muted: #aaa598;
+    --body: #d7d1c4;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-page);
+    color: var(--body);
+    font-family: "Segoe UI", "Segoe UI Semibold", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    padding: 26px 32px 44px;
+    min-width: 940px;
+  }
+
+  .stage-head {
+    width: 844px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 16px;
+  }
+
+  .stage-head h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--name);
+    letter-spacing: .01em;
+  }
+
+  .stage-head .hint {
+    font-size: 12px;
+    color: #7f786c;
+  }
+
+  /* ── Окно ─────────────────────────────────────────────── */
+  .window {
+    position: relative;
+    width: 844px;
+    height: 852px;
+    background: var(--gold);
+    padding: 1.4px;
+    clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px),
+      calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+    filter: drop-shadow(0 26px 70px rgba(0, 0, 0, .62));
+  }
+
+  .window-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: var(--bg-panel);
+    clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px),
+      calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .window-inner::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border: 1px solid var(--gold-dim);
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px),
+      calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  .corner {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border-color: var(--gold-bright);
+    border-style: solid;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .corner.tl { top: 4px; left: 4px; border-width: 2px 0 0 2px; }
+  .corner.tr { top: 4px; right: 4px; border-width: 2px 2px 0 0; }
+  .corner.bl { bottom: 4px; left: 4px; border-width: 0 0 2px 2px; }
+  .corner.br { bottom: 4px; right: 4px; border-width: 0 2px 2px 0; }
+
+  /* ── Верхняя часть: свойства ──────────────────────────── */
+  .mods {
+    flex: none;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .titlebar {
+    height: 48px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+
+  .titlebar .left,
+  .titlebar .right {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--name);
+    white-space: nowrap;
+  }
+
+  .titlebar .right { margin-left: 18px; }
+
+  /* Мета-панель */
+  .meta {
+    height: 58px;
+    padding: 8px 14px 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex: none;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .field .lbl {
+    font-size: 11px;
+    line-height: 13px;
+    font-weight: 700;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .input,
+  .select {
+    height: 28px;
+    background: var(--bg-dark);
+    border: 1px solid var(--card-line);
+    color: var(--fg);
+    font: 600 13px "Segoe UI", sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    outline: none;
+  }
+
+  .input { width: 62px; text-align: center; padding: 0; }
+  .input.sockets { width: 50px; }
+  .select { width: 116px; padding: 0 8px; position: relative; font-weight: 400; }
+  .select .arrow { position: absolute; right: 8px; color: var(--muted); font-size: 10px; }
+
+  .toggle {
+    height: 28px;
+    min-width: 66px;
+    padding: 0 7px;
+    background: var(--bg-dark);
+    border: 1px solid var(--card-line);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--body);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .switch {
+    width: 24px;
+    height: 14px;
+    background: #0b0f14;
+    border: 1px solid #4a3f28;
+    border-radius: 7px;
+    position: relative;
+    flex: none;
+  }
+
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 1px;
+    left: 2px;
+    width: 8px;
+    height: 9px;
+    border-radius: 3px;
+    background: #8d8374;
+  }
+
+  /* Прочие моды */
+  .other {
+    padding: 4px 12px 0;
+    flex: none;
+  }
+
+  .section-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 26px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .07em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  .section-head .spacer { display: none; }
+
+  .section-head .mini-link {
+    position: absolute;
+    right: 0;
+    top: 4px;
+  }
+
+  .diamond {
+    width: 7px;
+    height: 7px;
+    background: var(--gold);
+    transform: rotate(45deg);
+    flex: none;
+  }
+
+  .count {
+    min-width: 20px;
+    height: 16px;
+    padding: 0 6px;
+    border: 1px solid var(--card-line);
+    background: var(--bg-dark);
+    color: var(--body);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .section-head .spacer { flex: 1; }
+
+  .mini-link {
+    border: 0;
+    background: transparent;
+    color: #8d8374;
+    font: 11px "Segoe UI", sans-serif;
+    cursor: pointer;
+    padding: 2px 4px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .mini-link:hover { color: var(--gold-bright); }
+
+  .other-card {
+    border: 1px solid #241e15;
+    background: var(--bg-row-alt);
+    margin-bottom: 8px;
+  }
+
+  /* Две колонки аффиксов */
+  .columns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 0 12px;
+    align-items: start;
+  }
+
+  .col {
+    min-width: 0;
+    border: 1px solid #241e15;
+    background: #0e1218;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .col-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 10px;
+    background: #121721;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+
+  .col-head .spacer { display: none; }
+
+  .col-head .mini-link {
+    position: absolute;
+    right: 10px;
+    top: 7px;
+  }
+
+  .col-head .col-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    color: var(--name);
+    text-transform: uppercase;
+  }
+
+  .col-head .spacer { flex: 1; }
+
+  .table-head,
+  .row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 46px 46px 26px;
+    column-gap: 5px;
+    align-items: start;
+  }
+
+  .table-head {
+    padding: 6px 10px 5px;
+    border-bottom: 1px solid var(--line);
+    font-size: 10px;
+    font-weight: 600;
+    color: #8d8374;
+    flex: none;
+  }
+
+  .table-head .c { text-align: center; }
+  .table-head .r { text-align: center; }
+
+  .row {
+    position: relative;
+    padding: 8px 10px 7px;
+    border-bottom: 1px solid #272219;
+    min-height: 46px;
+  }
+
+  .row:last-child { border-bottom: 0; }
+
+  .row.alt { background: var(--bg-row-alt); }
+  .row.inactive { background: #0c1016; }
+  .row.inactive .mod-text { color: #8b8578; }
+  .row.inactive .meta-line { color: #7b7468; }
+
+  .check {
+    width: 14px;
+    height: 14px;
+    margin-top: 2px;
+    border: 1px solid var(--gold-bright);
+    background: var(--bg-dark);
+    clip-path: polygon(2.5px 0, calc(100% - 2.5px) 0, 100% 2.5px, 100% calc(100% - 2.5px),
+      calc(100% - 2.5px) 100%, 2.5px 100%, 0 calc(100% - 2.5px), 0 2.5px);
+    cursor: pointer;
+    position: relative;
+    flex: none;
+    padding: 0;
+  }
+
+  .check.checked::after {
+    content: "";
+    position: absolute;
+    left: 3px;
+    top: 0.5px;
+    width: 5px;
+    height: 8px;
+    border-right: 1.7px solid var(--gold-bright);
+    border-bottom: 1.7px solid var(--gold-bright);
+    transform: rotate(40deg);
+  }
+
+  .check.disabled {
+    border-color: #4a3f28;
+    cursor: default;
+  }
+
+  .check.disabled::after {
+    content: "";
+    position: absolute;
+    left: 3.5px;
+    top: 5.5px;
+    width: 5px;
+    height: 0;
+    border-bottom: 1.4px solid #5a524a;
+  }
+
+  .check:not(.disabled):hover { border-color: #fff0c8; }
+
+  .mod-cell { min-width: 0; padding-top: 1px; }
+
+  .mod-text {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--fg);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .mod-cell.second { padding-top: 6px; }
+  .mod-cell.second .mod-text { color: var(--fg); }
+
+  .meta-line {
+    margin-top: 3px;
+    font-size: 10px;
+    line-height: 13px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mod-input {
+    width: 46px;
+    height: 27px;
+    margin-top: 0;
+    background: var(--bg-dark);
+    border: 1px solid var(--card-line);
+    color: var(--fg);
+    text-align: center;
+    font: 600 12px "Segoe UI", sans-serif;
+    outline: none;
+    padding: 0;
+  }
+
+  .mod-input:focus { border-color: var(--gold-bright); }
+
+  .mod-input.disabled {
+    background: #0b0f14;
+    border-color: #2b261d;
+    color: #5d574d;
+  }
+
+  .mod-input.second { margin-top: 5px; }
+
+  .fract {
+    width: 14px;
+    height: 14px;
+    margin-top: 7px;
+    justify-self: center;
+    border: 1px solid var(--gold);
+    background: var(--bg-dark);
+    clip-path: polygon(2.5px 0, calc(100% - 2.5px) 0, 100% 2.5px, 100% calc(100% - 2.5px),
+      calc(100% - 2.5px) 100%, 2.5px 100%, 0 calc(100% - 2.5px), 0 2.5px);
+  }
+
+  .fract.empty { border-color: #4a3f28; }
+  .fract.disabled { border-color: #2b261d; }
+
+  /* Футер свойств */
+  .mods-footer {
+    height: 46px;
+    flex: none;
+    margin: 0 12px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px 0 4px;
+  }
+
+  .selected-count { font-size: 11.5px; color: var(--muted); }
+
+  .btn {
+    height: 28px;
+    padding: 0 14px;
+    background: var(--bg-dark);
+    border: 1px solid var(--gold);
+    color: var(--fg);
+    font: 11.5px "Segoe UI", sans-serif;
+    cursor: pointer;
+    clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px),
+      calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+  }
+  .btn:hover { border-color: var(--gold-bright); color: #fff; }
+
+  /* ── Нижняя часть: лоты + превью ─────────────────────── */
+  .bottom {
+    flex: 1;
+    min-height: 0;
+    border-top: 1px solid var(--line);
+    background: #10141b;
+    display: flex;
+    padding: 0 2px;
+  }
+
+  .vsep {
+    width: 1px;
+    margin: 10px 0;
+    background: var(--line-soft);
+    flex: none;
+  }
+
+  .listings {
+    width: 520px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .panel-title {
+    padding: 12px 14px 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--name);
+    text-align: center;
+  }
+
+  .panel-sub {
+    padding: 2px 14px 0;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: center;
+  }
+
+  .l-head {
+    display: grid;
+    grid-template-columns: 140px 52px 120px 1fr;
+    padding: 5px 14px 5px;
+    margin-top: 7px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .l-rows { flex: 1; min-height: 0; overflow: hidden; padding-top: 1px; }
+
+  .l-row {
+    display: grid;
+    grid-template-columns: 140px 52px 120px 1fr;
+    align-items: center;
+    height: 28px;
+    padding: 0 14px;
+    font-size: 11.5px;
+    position: relative;
+  }
+
+  .l-row.alt { background: var(--bg-row-alt); }
+
+  .l-row.selected {
+    background: #1b170f;
+    border-top: 1px solid #5c4b2f;
+    border-bottom: 1px solid #5c4b2f;
+    height: 29px;
+  }
+
+  .l-row.selected::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 3px;
+    bottom: 3px;
+    width: 2px;
+    background: var(--gold-bright);
+  }
+
+  .l-price {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .orb {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #fff3c4 0%, #e8c684 30%, #b8925a 66%, #6a4d25 100%);
+    border: 1px solid #d9b874;
+    box-shadow: 0 0 6px rgba(232, 198, 132, .25);
+    flex: none;
+  }
+
+  .l-row .lvl { color: var(--body); }
+  .l-row .when { color: var(--muted); }
+  .l-row .seller {
+    color: var(--body);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .listings-footer {
+    height: 44px;
+    margin: 0 14px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+  }
+
+  .listings-footer .shown { font-size: 11.5px; color: var(--muted); }
+
+  .preview {
+    width: 318px;
+    flex: none;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .preview .sub-small {
+    padding: 2px 14px 0;
+    font-size: 10.5px;
+    color: #8d8374;
+    text-align: center;
+  }
+
+  .preview-sep {
+    height: 1px;
+    background: var(--line);
+    margin: 10px 14px 0;
+    flex: none;
+  }
+
+  .preview-body {
+    padding: 9px 14px 0;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .rarity {
+    font-size: 10px;
+    color: #c9a35a;
+    margin-bottom: 3px;
+  }
+
+  .item-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: #e8c684;
+    line-height: 18px;
+  }
+
+  .item-base {
+    text-align: right;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 1px;
+  }
+
+  .stat-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    line-height: 16px;
+    margin-top: 3px;
+  }
+  .stat-line .l { color: var(--muted); }
+  .stat-line .v { color: #f7e8c5; font-weight: 600; }
+
+  .preview-sep2 {
+    height: 1px;
+    background: var(--line);
+    margin: 7px 0 6px;
+  }
+
+  .p-mods {
+    font-size: 11px;
+    line-height: 17px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .p-mods.implicit { color: #a3a3a3; }
+  .p-mods.explicit { color: #ffffff; }
+
+  .preview-price {
+    margin-top: 9px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #f7e8c5;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .preview-meta {
+    margin-top: 2px;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+
+  /* ── Пояснения под окном ──────────────────────────────── */
+  .notes {
+    width: 844px;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+    margin-top: 24px;
+  }
+
+  .note {
+    border: 1px solid #241e15;
+    background: #0d1016;
+    padding: 12px 14px 13px;
+  }
+
+  .note h3 {
+    margin: 0 0 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--name);
+  }
+
+  .note p {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 17px;
+    color: #a39d90;
+  }
+
+  .note b { color: var(--body); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-head">
+    <h1>Макет · подробное сканирование</h1>
+    <div class="hint">свойства сверху · лоты и превью снизу · 844 × 852</div>
+  </div>
+
+  <div class="window">
+    <div class="corner tl"></div><div class="corner tr"></div>
+    <div class="corner bl"></div><div class="corner br"></div>
+    <div class="window-inner">
+
+      <!-- ВЕРХ: СВОЙСТВА -->
+      <section class="mods">
+        <div class="titlebar">
+          <div class="left">Кольца</div>
+          <div class="right">Золотое кольцо</div>
+        </div>
+
+        <div class="meta">
+          <div class="field">
+            <div class="lbl">Уровень</div>
+            <input class="input" value="84" aria-label="Уровень предмета">
+          </div>
+          <div class="field">
+            <div class="lbl">Редкость</div>
+            <div class="select">Редкий <span class="arrow">▾</span></div>
+          </div>
+          <div class="field">
+            <div class="lbl">Осквернён</div>
+            <div class="toggle"><span class="switch"></span>Нет</div>
+          </div>
+          <div class="field">
+            <div class="lbl">База</div>
+            <div class="toggle"><span class="switch"></span>Нет</div>
+          </div>
+          <div class="field">
+            <div class="lbl">Гнёзда</div>
+            <input class="input sockets" value="" aria-label="Гнёзда">
+          </div>
+          <div class="field">
+            <div class="lbl">Неопознан</div>
+            <div class="toggle" style="min-width: 88px;"><span class="switch"></span>Нет</div>
+          </div>
+        </div>
+
+        <!-- Особые моды -->
+        <div class="other">
+          <div class="section-head">
+            <span class="diamond"></span>
+            <span>Прочие моды</span>
+            <span class="count">1</span>
+            <span class="spacer"></span>
+            <button class="mini-link" type="button" data-clear="other">снять</button>
+          </div>
+          <div class="other-card">
+            <div class="row" data-col="other">
+              <button class="check checked" type="button" data-opt="o1" aria-label="Неявный мод"></button>
+              <div class="mod-cell">
+                <div class="mod-text">+12% к сопротивлению всем стихиям</div>
+                <div class="meta-line">неявный</div>
+              </div>
+              <input class="mod-input" value="11" aria-label="От">
+              <input class="mod-input" value="" aria-label="До">
+              <div class="fract empty" title="Раскол"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Две колонки -->
+        <div class="columns">
+          <div class="col" data-col="prefix">
+            <div class="col-head">
+              <span class="diamond"></span>
+              <span class="col-title">Префиксы</span>
+              <span class="count">3</span>
+              <span class="spacer"></span>
+              <button class="mini-link" type="button" data-clear="prefix">снять</button>
+            </div>
+            <div class="table-head">
+              <span></span>
+              <span>Модификатор</span>
+              <span class="c">от</span>
+              <span class="c">до</span>
+              <span class="r">Раск.</span>
+            </div>
+            <div class="rows">
+              <div class="row" data-col="prefix">
+                <button class="check checked" type="button" data-opt="p1" aria-label="Выбрать мод"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+70 к максимуму здоровья</div>
+                  <div class="meta-line">префикс · ур. 3</div>
+                </div>
+                <input class="mod-input" value="63" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+              </div>
+
+              <div class="row alt" data-col="prefix">
+                <button class="check checked" type="button" data-opt="p2" aria-label="Выбрать первое свойство"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">45% увеличение физического урона</div>
+                </div>
+                <input class="mod-input" value="41" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+
+                <button class="check checked" type="button" data-opt="p2" aria-label="Выбрать второе свойство" style="grid-row:2; grid-column:1;"></button>
+                <div class="mod-cell second" style="grid-row:2; grid-column:2;">
+                  <div class="mod-text">+70 к меткости</div>
+                </div>
+                <input class="mod-input second" value="63" aria-label="От" style="grid-row:2; grid-column:3;">
+                <input class="mod-input second" value="" aria-label="До" style="grid-row:2; grid-column:4;">
+                <div class="meta-line" style="grid-row:3; grid-column:2; margin-bottom:0;">очернённый префикс · ур. 8</div>
+              </div>
+
+              <div class="row" data-col="prefix">
+                <button class="check checked" type="button" data-opt="p3" aria-label="Выбрать мод"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+35 к ловкости</div>
+                  <div class="meta-line">префикс · ур. 5</div>
+                </div>
+                <input class="mod-input" value="32" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="col" data-col="suffix">
+            <div class="col-head">
+              <span class="diamond"></span>
+              <span class="col-title">Суффиксы</span>
+              <span class="count">3</span>
+              <span class="spacer"></span>
+              <button class="mini-link" type="button" data-clear="suffix">снять</button>
+            </div>
+            <div class="table-head">
+              <span></span>
+              <span>Модификатор</span>
+              <span class="c">от</span>
+              <span class="c">до</span>
+              <span class="r">Раск.</span>
+            </div>
+            <div class="rows">
+              <div class="row" data-col="suffix">
+                <button class="check checked" type="button" data-opt="s1" aria-label="Выбрать мод"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+30% к сопротивлению огню</div>
+                  <div class="meta-line">суффикс · ур. 2</div>
+                </div>
+                <input class="mod-input" value="27" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+              </div>
+
+              <div class="row alt" data-col="suffix">
+                <button class="check checked" type="button" data-opt="s2" aria-label="Выбрать мод"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+25% к сопротивлению холоду</div>
+                  <div class="meta-line">суффикс · ур. 3</div>
+                </div>
+                <input class="mod-input" value="22" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+              </div>
+
+              <div class="row" data-col="suffix">
+                <button class="check checked" type="button" data-opt="s3" aria-label="Выбрать мод"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+20% к сопротивлению молнии</div>
+                  <div class="meta-line">суффикс · ур. 1</div>
+                </div>
+                <input class="mod-input" value="18" aria-label="От">
+                <input class="mod-input" value="" aria-label="До">
+                <div class="fract empty" title="Раскол"></div>
+              </div>
+
+              <div class="row alt inactive" data-col="suffix">
+                <button class="check disabled" type="button" aria-label="Мод не распознан"></button>
+                <div class="mod-cell">
+                  <div class="mod-text">+15% к сопротивлению хаосу</div>
+                  <div class="meta-line">не распознан</div>
+                </div>
+                <input class="mod-input disabled" value="" disabled aria-label="От">
+                <input class="mod-input disabled" value="" disabled aria-label="До">
+                <div class="fract disabled" title="Раскол"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mods-footer">
+          <div class="selected-count" id="selectedCount">Выбрано 7 из 8</div>
+          <button class="btn" type="button" id="clearAll">Снять</button>
+        </div>
+      </section>
+
+      <!-- НИЗ: ЛОТЫ И ПРЕВЬЮ -->
+      <section class="bottom">
+        <div class="listings">
+          <div class="panel-title">Найденные предметы</div>
+          <div class="panel-sub">Медиана 13 божественных · 37 лотов</div>
+          <div class="l-head">
+            <span>Цена</span><span>Ур.</span><span>Выставлен</span><span>Продавец</span>
+          </div>
+          <div class="l-rows">
+            <div class="l-row selected"><div class="l-price"><span class="orb"></span>12</div><div class="lvl">84</div><div class="when">2 часа назад</div><div class="seller">ExileTrade</div></div>
+            <div class="l-row alt"><div class="l-price"><span class="orb"></span>12</div><div class="lvl">83</div><div class="when">5 часов назад</div><div class="seller">WraeclastMart</div></div>
+            <div class="l-row"><div class="l-price"><span class="orb"></span>13</div><div class="lvl">84</div><div class="when">1 день назад</div><div class="seller">VaalVendor</div></div>
+            <div class="l-row alt"><div class="l-price"><span class="orb"></span>13</div><div class="lvl">82</div><div class="when">3 часа назад</div><div class="seller">ChaosOrbKing</div></div>
+            <div class="l-row"><div class="l-price"><span class="orb"></span>14</div><div class="lvl">84</div><div class="when">1 день назад</div><div class="seller">MirrorShop</div></div>
+            <div class="l-row alt"><div class="l-price"><span class="orb"></span>14</div><div class="lvl">84</div><div class="when">6 часов назад</div><div class="seller">DelveDigger</div></div>
+            <div class="l-row"><div class="l-price"><span class="orb"></span>15</div><div class="lvl">83</div><div class="when">2 дня назад</div><div class="seller">EssenceFarm</div></div>
+            <div class="l-row alt"><div class="l-price"><span class="orb"></span>15</div><div class="lvl">84</div><div class="when">1 день назад</div><div class="seller">AtlasRunner</div></div>
+          </div>
+          <div class="listings-footer">
+            <div class="shown">Показано 8 из 37</div>
+            <button class="btn" type="button">Открыть поиск</button>
+          </div>
+        </div>
+
+        <div class="vsep"></div>
+
+        <div class="preview">
+          <div class="panel-title">Предмет лота</div>
+          <div class="sub-small">Показывается без отдельного окна</div>
+          <div class="preview-sep"></div>
+          <div class="preview-body">
+            <div class="rarity">Редкий</div>
+            <div class="item-name">Гибельный вихрь</div>
+            <div class="item-base">Золотое кольцо</div>
+
+            <div class="stat-line"><span class="l">Уровень предмета</span><span class="v">84</span></div>
+            <div class="preview-sep2"></div>
+
+            <div class="p-mods implicit">+12% к сопротивлению всем стихиям</div>
+            <div class="p-mods explicit">+70 к максимуму здоровья</div>
+            <div class="p-mods explicit">45% увеличение физического урона</div>
+            <div class="p-mods explicit">+70 к меткости</div>
+            <div class="p-mods explicit">+35 к ловкости</div>
+            <div class="p-mods explicit">+30% к сопротивлению огню</div>
+            <div class="p-mods explicit">+25% к сопротивлению холоду</div>
+            <div class="p-mods explicit">+20% к сопротивлению молнии</div>
+
+            <div class="preview-price"><span class="orb"></span>12 божественных</div>
+            <div class="preview-meta">ExileTrade · 2 часа назад</div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note">
+      <h3>Свойства — сверху, во всю ширину окна</h3>
+      <p>Две колонки <b>«Префиксы»</b> и <b>«Суффиксы»</b> занимают всю ширину 844 px. Высота блока — <b>по содержимому</b>: пустого поля под модами больше нет, футер сразу под последней строкой.</p>
+    </div>
+    <div class="note">
+      <h3>Лоты и превью — под свойствами</h3>
+      <p>«Найденные предметы» (520 px) слева, «Предмет лота» (318 px) справа, в одной нижней строке. Превью остаётся видимым и не отнимает ширину у модов.</p>
+    </div>
+    <div class="note">
+      <h3>Окно стало уже и выше</h3>
+      <p>Вместо 1450 × 760 — <b>844 × 852</b>. Одна вертикальная компоновка: сверху выбор модов, снизу — результат поиска и выбранный лот.</p>
+    </div>
+    <div class="note">
+      <h3>Если модов или лотов больше</h3>
+      <p>Блок свойств растёт до доступной высоты экрана, дальше — внутренняя прокрутка списка модов. В нижней панели показываются первые строки лотов, остальные — по мере прокрутки.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    const checks = Array.from(document.querySelectorAll('.check:not(.disabled)'));
+    const counter = document.getElementById('selectedCount');
+
+    function recalc() {
+      const chosen = new Set();
+      checks.forEach(function (b) {
+        if (b.classList.contains('checked') && b.dataset.opt) chosen.add(b.dataset.opt);
+      });
+      counter.textContent = 'Выбрано ' + chosen.size + ' из 8';
+    }
+
+    checks.forEach(function (b) {
+      b.addEventListener('click', function () {
+        b.classList.toggle('checked');
+        recalc();
+      });
+    });
+
+    document.getElementById('clearAll').addEventListener('click', function () {
+      checks.forEach(function (b) { b.classList.remove('checked'); });
+      recalc();
+    });
+
+    document.querySelectorAll('[data-clear]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const col = btn.getAttribute('data-clear');
+        document.querySelectorAll('.row[data-col="' + col + '"] .check:not(.disabled)').forEach(function (b) {
+          b.classList.remove('checked');
+        });
+        recalc();
+      });
+    });
+  })();
+</script>
+</body>
+</html>
