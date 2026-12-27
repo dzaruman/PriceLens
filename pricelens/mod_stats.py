@@ -309,20 +309,46 @@ class BaseTypes:
         self._bases: dict[str, dict[str, str]] = {}
         self._uniques: dict[str, dict[str, str]] = {}
         self._unique_bases: dict[str, str] = {}
+        # Названия так, как их показывает trade2 на своём языке:
+        # язык -> нормализованное имя -> отображаемое имя для запроса и ссылки.
+        self._base_display: dict[str, dict[str, str]] = {"ru": {}, "en": {}}
+        self._unique_display: dict[str, dict[str, str]] = {"ru": {}, "en": {}}
+        self._base_ru_by_en: dict[str, str] = {}
+        self._unique_en_to_ru: dict[str, str] = {}
+        self._unique_ru_to_en: dict[str, str] = {}
         for lang, mapping in (data.get("bases") or {}).items():
-            if isinstance(mapping, dict):
-                self._bases[str(lang)] = {
-                    _normalize_name(key): str(value)
-                    for key, value in mapping.items()
-                    if isinstance(key, str) and isinstance(value, str)
-                }
+            if not isinstance(mapping, dict):
+                continue
+            lang_key = str(lang)
+            target = self._bases.setdefault(lang_key, {})
+            display = self._base_display.setdefault(lang_key, {})
+            for key, value in mapping.items():
+                if not (isinstance(key, str) and isinstance(value, str)):
+                    continue
+                norm_key = _normalize_name(key)
+                target[norm_key] = value
+                display.setdefault(norm_key, key.strip())
+                if lang_key == "ru":
+                    self._base_ru_by_en.setdefault(_normalize_name(value), key.strip())
+                else:
+                    display.setdefault(_normalize_name(value), value.strip())
         for lang, mapping in (data.get("uniques") or {}).items():
-            if isinstance(mapping, dict):
-                self._uniques[str(lang)] = {
-                    _normalize_name(key): str(value)
-                    for key, value in mapping.items()
-                    if isinstance(key, str) and isinstance(value, str)
-                }
+            if not isinstance(mapping, dict):
+                continue
+            lang_key = str(lang)
+            target = self._uniques.setdefault(lang_key, {})
+            display = self._unique_display.setdefault(lang_key, {})
+            for key, value in mapping.items():
+                if not (isinstance(key, str) and isinstance(value, str)):
+                    continue
+                norm_key = _normalize_name(key)
+                target[norm_key] = value
+                display.setdefault(norm_key, key.strip())
+                if lang_key == "ru":
+                    self._unique_en_to_ru.setdefault(_normalize_name(value), key.strip())
+                    self._unique_ru_to_en.setdefault(norm_key, _normalize_name(value))
+                else:
+                    display.setdefault(_normalize_name(value), value.strip())
         for name, base in (data.get("unique_bases") or {}).items():
             if isinstance(name, str) and isinstance(base, str):
                 self._unique_bases[_normalize_name(name)] = base
@@ -344,6 +370,10 @@ class BaseTypes:
         if isinstance(items, dict):
             ru_bases = instance._bases.setdefault("ru", {})
             ru_uniques = instance._uniques.setdefault("ru", {})
+            ru_base_display = instance._base_display.setdefault("ru", {})
+            ru_unique_display = instance._unique_display.setdefault("ru", {})
+            en_base_display = instance._base_display.setdefault("en", {})
+            en_unique_display = instance._unique_display.setdefault("en", {})
             for value in items.values():
                 if not isinstance(value, dict):
                     continue
@@ -352,21 +382,50 @@ class BaseTypes:
                 if not name_ru or not name_en:
                     continue
                 key = _normalize_name(name_ru)
+                en_key = _normalize_name(name_en)
                 ru_bases.setdefault(key, name_en)
                 ru_uniques.setdefault(key, name_en)
+                ru_base_display.setdefault(key, name_ru)
+                ru_unique_display.setdefault(key, name_ru)
+                en_base_display.setdefault(en_key, name_en)
+                en_unique_display.setdefault(en_key, name_en)
+                instance._base_ru_by_en.setdefault(en_key, name_ru)
+                instance._unique_en_to_ru.setdefault(en_key, name_ru)
+                instance._unique_ru_to_en.setdefault(key, en_key)
         trade2 = file_path.parent / "trade2_bases.json"
         try:
             trade2_data = json.loads(trade2.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             trade2_data = None
         ru_trade2 = trade2_data.get("ru") if isinstance(trade2_data, dict) else None
+        display_ru = trade2_data.get("display_ru") if isinstance(trade2_data, dict) else None
+        display_en = trade2_data.get("display_en") if isinstance(trade2_data, dict) else None
         if isinstance(ru_trade2, dict):
             ru_bases = instance._bases.setdefault("ru", {})
             en_bases = instance._bases.setdefault("en", {})
+            ru_base_display = instance._base_display.setdefault("ru", {})
+            en_base_display = instance._base_display.setdefault("en", {})
             for name_ru, name_en in ru_trade2.items():
-                if isinstance(name_ru, str) and isinstance(name_en, str) and name_ru and name_en:
-                    ru_bases.setdefault(_normalize_name(name_ru), name_en)
-                    en_bases.setdefault(_normalize_name(name_en), name_en)
+                if not (isinstance(name_ru, str) and isinstance(name_en, str) and name_ru and name_en):
+                    continue
+                ru_key = _normalize_name(name_ru)
+                en_key = _normalize_name(name_en)
+                ru_bases.setdefault(ru_key, name_en)
+                en_bases.setdefault(en_key, name_en)
+                ru_text = (
+                    str(display_ru.get(ru_key) or name_ru).strip()
+                    if isinstance(display_ru, dict)
+                    else str(name_ru).strip()
+                )
+                en_text = (
+                    str(display_en.get(en_key) or name_en).strip()
+                    if isinstance(display_en, dict)
+                    else str(name_en).strip()
+                )
+                # Каноническое написание с trade2 важнее написания из старых словарей.
+                ru_base_display[ru_key] = ru_text
+                en_base_display[en_key] = en_text
+                instance._base_ru_by_en[en_key] = ru_text
         ru_unique_trade2 = (
             trade2_data.get("uniques_ru") if isinstance(trade2_data, dict) else None
         )
@@ -375,6 +434,34 @@ class BaseTypes:
             for name_ru, name_en in ru_unique_trade2.items():
                 if isinstance(name_ru, str) and isinstance(name_en, str) and name_ru and name_en:
                     ru_uniques.setdefault(_normalize_name(name_ru), name_en)
+        uniques_trade2_en = (
+            trade2_data.get("uniques_en") if isinstance(trade2_data, dict) else None
+        )
+        if isinstance(uniques_trade2_en, dict):
+            ru_unique_display = instance._unique_display.setdefault("ru", {})
+            en_unique_display = instance._unique_display.setdefault("en", {})
+            for name_en_key, name_ru in uniques_trade2_en.items():
+                if not (
+                    isinstance(name_en_key, str)
+                    and isinstance(name_ru, str)
+                    and name_en_key
+                    and name_ru
+                ):
+                    continue
+                ru_text = str(name_ru).strip()
+                ru_key = _normalize_name(ru_text)
+                en_key = _normalize_name(name_en_key)
+                ru_unique_display[ru_key] = ru_text
+                instance._unique_en_to_ru[en_key] = ru_text
+                instance._unique_ru_to_en[ru_key] = en_key
+                en_text = ""
+                if isinstance(ru_unique_trade2, dict):
+                    candidate = ru_unique_trade2.get(_normalize_name(ru_text))
+                    if isinstance(candidate, str) and candidate.strip():
+                        en_text = candidate.strip()
+                if en_text:
+                    en_unique_display[_normalize_name(en_text)] = en_text
+                en_unique_display.setdefault(en_key, str(name_en_key).strip())
         unique_bases_trade2 = (
             trade2_data.get("unique_bases") if isinstance(trade2_data, dict) else None
         )
@@ -424,10 +511,58 @@ class BaseTypes:
             return text
         return self._uniques.get(lang, {}).get(_normalize_name(text))
 
-    def unique_base(self, unique_en: str | None) -> str | None:
-        if not unique_en:
+    def search_base(self, name: str | None, language: str = "ru") -> str | None:
+        """Название базы для запроса trade2 на языке language (ru — русская база, en — английская)."""
+        text = str(name or "").strip()
+        if not text:
             return None
-        return self._unique_bases.get(_normalize_name(unique_en))
+        lang = _lang_code(language)
+        key = _normalize_name(text)
+        display = self._base_display.get(lang, {}).get(key)
+        if display:
+            return display
+        if lang == "en":
+            return self._bases.get("en", {}).get(key) or text
+        return self._base_ru_by_en.get(key)
+
+    def search_unique(self, name: str | None, language: str = "ru") -> str | None:
+        """Название уникального предмета для запроса trade2 на языке language."""
+        text = str(name or "").strip()
+        if not text:
+            return None
+        lang = _lang_code(language)
+        key = _normalize_name(text)
+        display = self._unique_display.get(lang, {}).get(key)
+        if display:
+            return display
+        if lang == "en":
+            return self._uniques.get("en", {}).get(key) or text
+        unique_en = self._uniques.get("ru", {}).get(key)
+        if unique_en:
+            return self._unique_en_to_ru.get(_normalize_name(unique_en))
+        return None
+
+    def unique_base(self, unique_name: str | None, language: str = "en") -> str | None:
+        if not unique_name:
+            return None
+        lang = _lang_code(language)
+        key = _normalize_name(unique_name)
+        if lang == "ru":
+            unique_en_key = self._unique_ru_to_en.get(key)
+            if not unique_en_key:
+                unique_en = self._uniques.get("ru", {}).get(key)
+                if unique_en:
+                    unique_en_key = _normalize_name(unique_en)
+            if not unique_en_key:
+                return None
+            base_en = self._unique_bases.get(unique_en_key)
+            if not base_en:
+                return None
+            return self.search_base(base_en, "ru")
+        base_en = self._unique_bases.get(key)
+        if not base_en:
+            return None
+        return self.search_base(base_en, "en") or base_en
 
     def find_name(self, text: str | None, language: str = "ru") -> str | None:
         value = str(text or "").strip()
@@ -474,16 +609,22 @@ class BaseTypes:
         lang = _lang_code(language)
         if lang == "en":
             return value
-        found = self.find_name(value, lang)
+        normalized_value = _normalize_name(value)
+        found = (
+            self._base_display.get(lang, {}).get(normalized_value)
+            or self._unique_display.get(lang, {}).get(normalized_value)
+        )
         if found:
             return found
         mapping: dict[str, str] = {}
-        for source in (self._bases.get(lang, {}), self._uniques.get(lang, {})):
+        for source in (
+            self._base_display.get(lang, {}),
+            self._unique_display.get(lang, {}),
+        ):
             for key, target in source.items():
                 mapping.setdefault(key, target)
         if not mapping:
             return None
-        normalized_value = _normalize_name(value)
         best_target = None
         best_score = 0.0
         try:

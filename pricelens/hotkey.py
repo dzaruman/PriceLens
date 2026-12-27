@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -14,6 +15,9 @@ WM_QUIT = 0x0012
 HOTKEY_ID = 0x504C
 
 ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+
+FOREGROUND_POLL_SECONDS = 0.03
+REGISTER_RETRY_SECONDS = 1.0
 
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
@@ -572,15 +576,30 @@ def hotkey_error_text(code: int) -> str:
 
 
 class HotkeyListener:
-    def __init__(self, on_press=None, on_error=None, hotkey_id: int = HOTKEY_ID) -> None:
+    def __init__(
+        self,
+        on_press=None,
+        on_error=None,
+        hotkey_id: int = HOTKEY_ID,
+        is_active=None,
+    ) -> None:
         self._on_press = on_press
         self._on_error = on_error
         self._hotkey_id = int(hotkey_id)
+        self._is_active = is_active
         self._lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._stop: threading.Event | None = None
         self._thread: threading.Thread | None = None
         self._spec: str | None = None
+
+    def _is_active_now(self) -> bool:
+        if self._is_active is None:
+            return True
+        try:
+            return bool(self._is_active())
+        except Exception:
+            return False
 
     @property
     def spec(self) -> str | None:
@@ -670,25 +689,55 @@ class HotkeyListener:
             if stop.is_set():
                 ready.set()
                 return
-            if not user32.RegisterHotKey(None, self._hotkey_id, modifiers | MOD_NOREPEAT, vk):
-                result["error"] = ctypes.get_last_error()
-                ready.set()
-                return
-            registered = True
+            active = self._is_active_now()
+            if active:
+                if not user32.RegisterHotKey(None, self._hotkey_id, modifiers | MOD_NOREPEAT, vk):
+                    result["error"] = ctypes.get_last_error()
+                    ready.set()
+                    return
+                registered = True
             result["ok"] = True
             ready.set()
+            next_active_check = 0.0
+            retry_at = 0.0
+            error_reported = False
             while not stop.is_set():
+                now = time.monotonic()
+                if now >= next_active_check:
+                    next_active_check = now + FOREGROUND_POLL_SECONDS
+                    active = self._is_active_now()
+                    if active and not registered and now >= retry_at:
+                        if user32.RegisterHotKey(None, self._hotkey_id, modifiers | MOD_NOREPEAT, vk):
+                            registered = True
+                            error_reported = False
+                        else:
+                            retry_at = now + REGISTER_RETRY_SECONDS
+                            if not error_reported:
+                                error_reported = True
+                                error_callback = self._on_error
+                                if error_callback is not None:
+                                    try:
+                                        error_callback(int(ctypes.get_last_error()))
+                                    except Exception:
+                                        pass
+                    elif not active and registered:
+                        try:
+                            user32.UnregisterHotKey(None, self._hotkey_id)
+                        except Exception:
+                            pass
+                        registered = False
                 while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                     if msg.message == WM_HOTKEY and int(msg.wParam) == self._hotkey_id:
-                        callback = self._on_press
-                        if callback is not None:
-                            try:
-                                callback()
-                            except Exception:
-                                pass
+                        if self._is_active_now():
+                            callback = self._on_press
+                            if callback is not None:
+                                try:
+                                    callback()
+                                except Exception:
+                                    pass
                     elif msg.message == WM_QUIT:
                         return
-                stop.wait(0.005)
+                stop.wait(0.005 if registered else FOREGROUND_POLL_SECONDS)
         except Exception:
             if not ready.is_set():
                 result["error"] = -1
@@ -715,7 +764,7 @@ class HotkeyListener:
         while not stop.is_set():
             down = bool(user32.GetAsyncKeyState(vk) & 0x8000)
             if down and not was_down:
-                if modifiers_pressed() & modifiers == modifiers:
+                if self._is_active_now() and modifiers_pressed() & modifiers == modifiers:
                     callback = self._on_press
                     if callback is not None:
                         try:

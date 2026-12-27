@@ -318,27 +318,49 @@ def _stat_filter(mod_filter: ModFilter, with_value: bool) -> dict:
 
 
 def resolve_names(item: Item, base_types, language: str = "ru") -> tuple[str | None, str | None]:
+    """Названия для запроса trade2 на языке игры.
+
+    У trade2 две независимые базы: ru.pathofexile.com принимает русские названия,
+    www.pathofexile.com — английские. Поэтому для русской игры возвращаем канонические
+    русские названия, для английской — английские, без перевода между базами.
+    """
     lang = _lang(language)
     # Калгууранские камни: русское название из игры может не совпадать с trade2_bases,
-    # поэтому английское имя берём из собственного списка камней.
+    # поэтому имя берём из собственного списка камней на нужном языке.
     gem = find_gem(item.base_type) or find_gem(item.name)
-    en_base = gem.name_en if gem is not None else None
-    if not en_base:
-        en_base = base_types.base(item.base_type, lang) if item.base_type else None
-    if not en_base:
-        en_base = base_types.base(item.name, lang) if item.name else None
-    if not en_base and lang == "en":
-        en_base = item.base_type or item.name or None
-    en_name = None
+    query_base = None
+    if gem is not None:
+        query_base = gem.name_ru if lang == "ru" else gem.name_en
+
+    def resolve_base(source: str | None) -> str | None:
+        if not source:
+            return None
+        resolver = getattr(base_types, "search_base", None)
+        if resolver is not None:
+            return resolver(source, lang)
+        return base_types.base(source, lang)
+
+    if not query_base:
+        query_base = resolve_base(item.base_type) or resolve_base(item.name)
+
+    def resolve_unique(source: str | None) -> str | None:
+        if not source:
+            return None
+        resolver = getattr(base_types, "search_unique", None)
+        if resolver is not None:
+            return resolver(source, lang)
+        return base_types.unique(source, lang)
+
+    query_name = None
     if item.is_unique:
-        en_name = base_types.unique(item.name, lang) if item.name else None
-        if not en_name and item.base_type and item.base_type != item.name:
-            en_name = base_types.unique(item.base_type, lang)
-        if not en_name and lang == "en":
-            en_name = item.name or None
-        if en_name and not en_base:
-            en_base = base_types.unique_base(en_name)
-    return en_name, en_base
+        query_name = resolve_unique(item.name)
+        if not query_name and item.base_type and item.base_type != item.name:
+            query_name = resolve_unique(item.base_type)
+        if not query_name and lang == "en":
+            query_name = item.name or None
+        if query_name and not query_base:
+            query_base = base_types.unique_base(query_name, lang)
+    return query_name, query_base
 
 
 def _without_ilvl(query: dict) -> dict:
@@ -380,7 +402,7 @@ def build_query_plans(
     selected_filters=None,
     meta=None,
 ) -> list[QueryPlan]:
-    en_name, en_base = resolve_names(item, base_types, language)
+    query_name, query_base = resolve_names(item, base_types, language)
     rarity_override = None
     level_override = None
     corrupted_override = None
@@ -401,12 +423,20 @@ def build_query_plans(
             identified_override = not bool(meta.get("unidentified"))
     if identified_override is None:
         identified_override = bool(getattr(item, "identified", True))
+    sockets_override = None
+    if isinstance(meta, dict) and meta.get("sockets") not in (None, ""):
+        try:
+            sockets_override = int(meta.get("sockets"))
+        except (TypeError, ValueError):
+            sockets_override = None
+        if sockets_override is not None and sockets_override <= 0:
+            sockets_override = None
     effective_rarity = rarity_override or item.rarity or "rare"
     effective_unique = effective_rarity == "unique"
     category = resolve_category(item)
     gem = (
-        find_gem(en_base)
-        or find_gem(en_name)
+        find_gem(query_base)
+        or find_gem(query_name)
         or find_gem(item.base_type)
         or find_gem(item.name)
     )
@@ -436,19 +466,19 @@ def build_query_plans(
         use_base = bool(meta.get("base"))
     if is_tablet or is_gem or is_currency:
         use_base = True
-    if use_base and en_name is None and effective_unique:
+    if use_base and query_name is None and effective_unique:
         guess = guess_names(item, "name") if guess_names is not None else None
         if guess is None and base_types is not None and hasattr(base_types, "best_match"):
             guess = base_types.best_match(item.name, language)
         if _unknown_matches(None, guess):
-            en_name = guess
-    if use_base and en_base is None:
+            query_name = guess
+    if use_base and query_base is None:
         guess = guess_names(item, "base") if guess_names is not None else None
         if guess is None and base_types is not None and hasattr(base_types, "best_match"):
             guess = base_types.best_match(item.base_type or item.name, language)
         if _unknown_matches(None, guess):
-            en_base = guess
-    if use_base and not en_name and not en_base:
+            query_base = guess
+    if use_base and not query_name and not query_base:
         return []
 
     # Только лоты с мгновенным выкупом (Instant Buyout / «Мгновенный выкуп»).
@@ -477,9 +507,9 @@ def build_query_plans(
     if is_gem:
         # У камней нет редкости: trade2 ищет их по типу и категории (gem.activegem и т. п.),
         # а уровень камня задаётся отдельным фильтром misc_filters.gem_level.
-        if not en_base:
+        if not query_base:
             return []
-        base_query["type"] = en_base
+        base_query["type"] = query_base
         add_category(base_query)
         if gem_level and gem_level > 0:
             misc_filters = (
@@ -492,21 +522,25 @@ def build_query_plans(
         base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
         add_category(base_query)
     elif effective_unique:
-        if en_name:
-            base_query["name"] = en_name
-        if en_base:
-            base_query["type"] = en_base
-        if not en_name:
+        if query_name:
+            base_query["name"] = query_name
+        if query_base:
+            base_query["type"] = query_base
+        if not query_name:
             base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": "unique"}}}}
             add_category(base_query)
     else:
-        if not en_base:
+        if not query_base:
             return []
-        base_query["type"] = en_base
+        base_query["type"] = query_base
         if not is_currency:
             base_query["filters"] = {"type_filters": {"filters": {"rarity": {"option": rarity}}}}
         add_category(base_query)
 
+    # Уровень предмета у плиток не учитывается: на trade2 он не влияет на ценность, а фильтр ilvl
+    # отсекал дешёвые лоты с уровнем ниже уровня плитки (на сайте этот фильтр не задаётся).
+    if is_tablet:
+        level_override = None
     if level_override is not None and level_override > 0:
         type_filters = (
             base_query.setdefault("filters", {})
@@ -529,8 +563,8 @@ def build_query_plans(
         )
         misc_filters["identified"] = {"option": "false"}
 
+    equipment_values: dict[str, dict] = {}
     if isinstance(meta, dict) and isinstance(meta.get("equipment"), dict):
-        equipment_values: dict[str, dict] = {}
         for key in ("dps", "pdps", "edps", "aps", "crit", "damage"):
             bounds = meta["equipment"].get(key)
             if not isinstance(bounds, dict):
@@ -546,12 +580,15 @@ def build_query_plans(
                     continue
             if value_bounds:
                 equipment_values[key] = value_bounds
-        if equipment_values:
-            (
-                base_query.setdefault("filters", {})
-                .setdefault("equipment_filters", {})
-                .__setitem__("filters", equipment_values)
-            )
+    if sockets_override is not None:
+        # «Гнёзда» на trade2: equipment_filters.rune_sockets (улучшаемые гнёзда под руны).
+        equipment_values["rune_sockets"] = {"min": sockets_override}
+    if equipment_values:
+        (
+            base_query.setdefault("filters", {})
+            .setdefault("equipment_filters", {})
+            .__setitem__("filters", equipment_values)
+        )
 
     filter_groups: list[list[ModFilter]] = []
     if selected_filters is not None:

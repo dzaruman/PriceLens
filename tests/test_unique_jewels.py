@@ -148,7 +148,7 @@ def test_jewel_item_text_and_unique_trade_query():
     ru_text = jewel_item_text(jewel, "ru")
     ru_item = parse_item_text(ru_text)
     assert ru_item is not None and ru_item.rarity == "unique"
-    assert resolve_names(ru_item, base_types, "ru") == ("Controlled Metamorphosis", "Diamond")
+    assert resolve_names(ru_item, base_types, "ru") == ("Управляемый метаморфоз", "Алмаз")
 
     en_text = jewel_item_text(jewel, "en")
     en_item = parse_item_text(en_text)
@@ -158,8 +158,8 @@ def test_jewel_item_text_and_unique_trade_query():
     plans = build_query_plans(ru_item, ModStats({"stats": []}), base_types, "ru")
     assert plans
     query = plans[0].query
-    assert query["name"] == "Controlled Metamorphosis"
-    assert query["type"] == "Diamond"
+    assert query["name"] == "Управляемый метаморфоз"
+    assert query["type"] == "Алмаз"
 
 
 def test_cache_dictionary_knows_unique_jewel_names():
@@ -172,3 +172,35 @@ def test_cache_dictionary_knows_unique_jewel_names():
         assert matches and matches[0][0] == jewel.item_id, (jewel.name_ru, matches[:2])
         found = find_unique_jewel(jewel.name_en)
         assert found is not None and found.name_en == jewel.name_en
+
+
+def test_unique_jewel_price_from_snapshot():
+    from pricelens.unique_jewels import jewel_price_from_snapshot, unique_jewel_price, find_unique_jewel
+
+    snapshot = {
+        "items": {
+            "pale-sovereigns-demand-diamond": {
+                "name_en": "Pale Sovereign's Demand",
+                "base_type": "Diamond",
+                "price_div": 27.0,
+                "corrupted": False,
+            },
+            "the-adorned-diamond": {
+                "name_en": "The Adorned",
+                "base_type": "Diamond",
+                "price_div": 0.4,
+                "corrupted": True,
+            },
+            "the-adorned-diamond-clean": {
+                "name_en": "The Adorned",
+                "base_type": "Diamond",
+                "price_div": 0.6,
+                "corrupted": False,
+            },
+        }
+    }
+    assert unique_jewel_price("unique-pale-sovereign-s-demand", snapshot) == 27.0
+    assert unique_jewel_price("unique-the-adorned", snapshot) == 0.6
+    assert unique_jewel_price("unique-unknown", snapshot) is None
+    assert jewel_price_from_snapshot(None, snapshot) is None
+    assert jewel_price_from_snapshot(find_unique_jewel("Наказ Бледного владыки"), None) is None

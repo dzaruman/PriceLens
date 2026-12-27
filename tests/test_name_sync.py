@@ -87,6 +87,9 @@ def test_price_engine_refresh_loads_new_names_into_dictionary(tmp_path, monkeypa
         "items": {"new-id": {"id": "new-id", "name_en": "New Item", "price_div": 1.0}},
     }
     monkeypatch.setattr("pricelens.app.get_prices", lambda *a, **k: new_snap)
+    monkeypatch.setattr(
+        "pricelens.app.get_unique_prices", lambda *a, **k: {"league": "L", "items": {}}
+    )
 
     def fake_sync(cache_dir, items, attempted=None, **kwargs):
         names = json.loads((tmp_path / "ru_names.json").read_text(encoding="utf-8"))

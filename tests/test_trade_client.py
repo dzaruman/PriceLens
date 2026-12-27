@@ -76,15 +76,17 @@ def test_fetch_splits_more_than_ten_ids_into_chunks():
     assert session.calls[1]["url"].endswith("/fetch/11,12,13,14,15,16,17,18,19,20")
 
 
-def test_trade_client_always_uses_www_host_with_english_query_names():
+def test_trade_client_hosts_follow_game_language():
     session = FakeSession([FakeResponse(200, {"id": "abc", "total": 1, "result": []})])
     client = tc.TradeClient(session=session, league="Standard", trade_host="ru.pathofexile.com")
     client.search({"status": {"option": "online"}})
-    assert session.calls[0]["url"] == "https://www.pathofexile.com/api/trade2/search/poe2/Standard"
-    assert tc.resolve_trade_host("auto", "ru") == "www.pathofexile.com"
-    assert tc.resolve_trade_host("ru", "ru") == "www.pathofexile.com"
+    assert session.calls[0]["url"] == "https://ru.pathofexile.com/api/trade2/search/poe2/Standard"
+    assert tc.resolve_trade_host("auto", "ru") == "ru.pathofexile.com"
+    assert tc.resolve_trade_host("www", "ru") == "ru.pathofexile.com"
+    assert tc.resolve_trade_host("ru", "en") == "www.pathofexile.com"
+    assert tc.resolve_trade_host("auto", "en") == "www.pathofexile.com"
     assert tc.search_url("Standard", "abc", "ru.pathofexile.com") == (
-        "https://www.pathofexile.com/trade2/search/poe2/Standard/abc"
+        "https://ru.pathofexile.com/trade2/search/poe2/Standard/abc"
     )
     assert tc.resolve_site_host("ru") == "ru.pathofexile.com"
     assert tc.resolve_site_host("en") == "www.pathofexile.com"

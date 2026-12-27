@@ -58,6 +58,48 @@ def test_price_engine_formats_items_and_skips_unknown_and_zero(tmp_path):
     assert eng.price_text(None) is None
 
 
+def test_price_engine_prices_unique_jewels_from_unique_snapshot(tmp_path):
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    eng.snapshot = SNAP
+    eng.unique_snapshot = {
+        "league": "L",
+        "items": {
+            "pale-sovereigns-demand-diamond": {
+                "name_en": "Pale Sovereign's Demand",
+                "base_type": "Diamond",
+                "price_div": 27.0,
+                "corrupted": False,
+            }
+        },
+    }
+    assert eng.in_snapshot("unique-pale-sovereign-s-demand") is True
+    assert eng.price_text("unique-pale-sovereign-s-demand") == "27 Божественная сфера"
+    assert eng.plate_text("unique-pale-sovereign-s-demand") == "27 Божественная сфера"
+    assert eng.in_snapshot("unique-the-adorned") is False
+    assert eng.plate_text("unique-the-adorned") is None
+
+
+def test_price_engine_refresh_loads_unique_prices_snapshot(tmp_path, monkeypatch):
+    snap = {"league": "L", "fetched_at": 200.0, "rates": {"chaos_per_div": 1.0, "exalted_per_div": 2.0}, "items": {}}
+    unique = {
+        "league": "L",
+        "items": {
+            "pale-sovereigns-demand-diamond": {
+                "name_en": "Pale Sovereign's Demand",
+                "base_type": "Diamond",
+                "price_div": 27.0,
+                "corrupted": False,
+            }
+        },
+    }
+    monkeypatch.setattr("pricelens.app.get_prices", lambda *a, **k: snap)
+    monkeypatch.setattr("pricelens.app.get_unique_prices", lambda *a, **k: unique)
+    eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
+    assert eng._refresh() is True
+    assert eng.unique_snapshot is unique
+    assert eng.price_text("unique-pale-sovereign-s-demand") == "27 Божественная сфера"
+
+
 def test_price_engine_uses_selected_game_language(tmp_path):
     ru = PriceEngine({"league": "L", "refresh_minutes": 10, "game_language": "ru"}, tmp_path)
     en = PriceEngine({"league": "L", "refresh_minutes": 10, "game_language": "en"}, tmp_path)
@@ -637,6 +679,9 @@ def test_price_engine_refresh_now_bypasses_cache_and_updates_snapshot(tmp_path, 
         return new_snap
 
     monkeypatch.setattr("pricelens.app.get_prices", fake_get_prices)
+    monkeypatch.setattr(
+        "pricelens.app.get_unique_prices", lambda *a, **k: {"league": "L", "items": {}}, raising=False
+    )
     eng = PriceEngine({"league": "L", "refresh_minutes": 10}, tmp_path)
     eng.snapshot = {"league": "L", "fetched_at": 100.0, "rates": {}, "items": {}}
     assert eng.refresh_now() is True

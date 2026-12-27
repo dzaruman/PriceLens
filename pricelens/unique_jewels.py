@@ -143,3 +143,55 @@ def jewel_item_text(jewel: UniqueJewel, language: str = "ru") -> str:
     if str(language or "").lower().startswith("en"):
         return f"Item Class: Jewels\nRarity: Unique\n{jewel.name_en}\n{jewel.base_en}\n"
     return f"Класс предмета: Самоцветы\nРедкость: Уникальный\n{jewel.name_ru}\n{jewel.base_ru}\n"
+
+
+def _as_price(value) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+def jewel_price_from_snapshot(jewel: UniqueJewel | None, snapshot: dict | None) -> float | None:
+    """Цена уникального самоцвета (divine) из снимка уникальных цен poe.ninja.
+
+    Записи снимка подбираются по английским названию и базе; при нескольких вариантах
+    (обычный и осквернённый) предпочитается неосквернённый, затем более дешёвый.
+    """
+    if jewel is None or not isinstance(snapshot, dict):
+        return None
+    items = snapshot.get("items")
+    if not isinstance(items, dict):
+        return None
+    name = normalize(jewel.name_en)
+    base = normalize(jewel.base_en)
+    best: dict | None = None
+    for item in items.values():
+        if not isinstance(item, dict):
+            continue
+        if normalize(str(item.get("name_en") or "")) != name:
+            continue
+        if normalize(str(item.get("base_type") or "")) != base:
+            continue
+        price = _as_price(item.get("price_div"))
+        if price is None:
+            continue
+        candidate = dict(item, price_div=price)
+        if best is None:
+            best = candidate
+            continue
+        best_corrupted = bool(best.get("corrupted"))
+        candidate_corrupted = bool(candidate.get("corrupted"))
+        if best_corrupted and not candidate_corrupted:
+            best = candidate
+        elif best_corrupted == candidate_corrupted and price < best["price_div"]:
+            best = candidate
+    return best["price_div"] if best is not None else None
+
+
+def unique_jewel_price(item_id: str | None, snapshot: dict | None) -> float | None:
+    """Цена уникального самоцвета по id из словаря (unique-…)."""
+    return jewel_price_from_snapshot(jewel_by_item_id(item_id), snapshot)

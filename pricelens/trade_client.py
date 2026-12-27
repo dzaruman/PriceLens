@@ -11,12 +11,12 @@ import requests
 from pricelens.ninja_client import USER_AGENT
 
 DEFAULT_TRADE_HOST = "www.pathofexile.com"
-# Региональные trade2-хосты (например, ru.pathofexile.com) требуют локализованные
-# названия баз, тогда как запросы PriceLens строятся по английским названиям.
+# У trade2 две независимые базы: ru.pathofexile.com принимает русские названия,
+# www.pathofexile.com — английские. Хост выбирается по языку игры, а не по настройкам.
 TRADE_HOSTS = {
+    "ru": "ru.pathofexile.com",
     "www": "www.pathofexile.com",
 }
-# Публичный сайт trade2 открывается в языковой версии из настроек программы.
 SITE_HOSTS = {
     "ru": "ru.pathofexile.com",
     "en": "www.pathofexile.com",
@@ -27,17 +27,21 @@ SITE_URL = "https://www.pathofexile.com/trade2/search/poe2/{league}/{search_id}"
 _RATE_WAIT_RE = re.compile(r"(?:wait|подождите)\D{0,20}(\d+)\s*(?:seconds?|сек)", re.IGNORECASE)
 
 
-def resolve_trade_host(value: str = "auto", language: str = "ru") -> str:
-    """Хост trade2 API. Пока всегда www: ru-хост не принимает английские базы."""
-    return TRADE_HOSTS["www"]
-
-
 def resolve_site_host(language: str = "ru") -> str:
-    """Хост сайта trade2 для открытия поиска в браузере по языку из настроек."""
+    """Хост сайта trade2 по языку игры: ru — русская база, en — английская."""
     lang = str(language or "").strip().lower()
     if lang.startswith("en"):
         return SITE_HOSTS["en"]
     return SITE_HOSTS["ru"]
+
+
+def resolve_trade_host(value: str = "auto", language: str = "ru") -> str:
+    """Хост trade2 API по языку игры.
+
+    value оставлен для совместимости со старыми настройками trade_site и не влияет
+    на выбор: язык игры определяет базу, и поиск, и ссылка идут на один хост.
+    """
+    return resolve_site_host(language)
 
 
 def rate_limit_seconds(error: str) -> int:
@@ -111,7 +115,8 @@ def search_url(
     if not league or not search_id:
         return ""
     if language is None:
-        host = resolve_trade_host(trade_host, "en")
+        raw_host = str(trade_host or "").strip()
+        host = raw_host if "." in raw_host else resolve_trade_host(raw_host or "auto", "en")
     else:
         host = resolve_site_host(language)
     return f"https://{host}/trade2/search/poe2/{quote(str(league), safe='')}/{quote(str(search_id), safe='')}"
@@ -214,9 +219,12 @@ class TradeClient:
         self.league = league or ""
         self.limiter = limiter or RateLimiter(sleep=sleep, clock=clock)
         self.timeout = timeout
-        self.trade_host = resolve_trade_host(trade_host, "en")
-        # Хост загрузки лотов: ru.pathofexile.com отдаёт названия и моды на русском,
-        # как на русской версии trade2; поиск при этом остаётся на www.
+        raw_host = str(trade_host or "").strip()
+        if raw_host and "." in raw_host:
+            self.trade_host = raw_host
+        else:
+            self.trade_host = resolve_trade_host(raw_host or "auto", "en")
+        # Хост загрузки лотов обычно совпадает с хостом поиска (та же база trade2).
         self.fetch_host = str(fetch_host or "").strip()
         self.fetch_workers = max(1, int(fetch_workers or 1))
         self._sleep = sleep

@@ -173,6 +173,52 @@ def test_more_symbol_keys_supported_with_and_without_modifiers():
     assert display_hotkey("CAPSLOCK") == "Caps Lock"
 
 
+def test_keyboard_hotkey_registered_only_while_active(monkeypatch):
+    import ctypes
+    import time
+
+    import pricelens.hotkey as hotkey_module
+
+    calls = {"register": [], "unregister": []}
+
+    class FakeUser32:
+        def __init__(self):
+            self.RegisterHotKey = lambda hwnd, hk_id, mods, vk: (
+                calls["register"].append((hk_id, mods, vk)),
+                1,
+            )[1]
+            self.UnregisterHotKey = lambda hwnd, hk_id: (
+                calls["unregister"].append(hk_id),
+                1,
+            )[1]
+            self.PeekMessageW = lambda msg, hwnd, lo, hi, remove: 0
+
+    fake = FakeUser32()
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: fake)
+
+    active = {"on": False}
+    listener = hotkey_module.HotkeyListener(is_active=lambda: active["on"])
+    assert listener.start("F8") is True
+    time.sleep(0.08)
+    assert calls["register"] == []
+
+    active["on"] = True
+    deadline = time.time() + 1.0
+    while not calls["register"] and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(calls["register"]) == 1
+    assert calls["register"][0][2] == 0x77
+
+    active["on"] = False
+    deadline = time.time() + 1.0
+    while not calls["unregister"] and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(calls["unregister"]) == 1
+
+    listener.stop()
+    assert listener.spec is None
+
+
 def test_standalone_keys_allowed_but_plain_letters_not():
     assert is_solo_key(0xC0)
     assert is_solo_key(0x14)

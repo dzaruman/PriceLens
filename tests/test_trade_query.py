@@ -96,7 +96,7 @@ def test_build_query_plans_for_rare_builds_progressive_queries():
     plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru")
     assert [plan.name for plan in plans] == ["all_mods", "mods_presence"]
     first = plans[0].query
-    assert first["type"] == "Gold Ring"
+    assert first["type"] == "Золотое кольцо"
     assert first["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
     stat_filters = first["stats"][0]["filters"]
     assert stat_filters[0] == {
@@ -105,7 +105,7 @@ def test_build_query_plans_for_rare_builds_progressive_queries():
         "value": {"min": 70.0},
     }
     assert "value" not in plans[1].query["stats"][0]["filters"][0]
-    assert all(plan.query["type"] == "Gold Ring" and "stats" in plan.query for plan in plans)
+    assert all(plan.query["type"] == "Золотое кольцо" and "stats" in plan.query for plan in plans)
 
 
 def test_build_query_plans_relaxes_ilvl_but_keeps_selected_mods():
@@ -119,7 +119,7 @@ def test_build_query_plans_relaxes_ilvl_but_keeps_selected_mods():
     )
     assert [plan.name for plan in plans] == ["all_mods", "mods_presence", "mods_without_ilvl"]
     relaxed = plans[2].query
-    assert relaxed["type"] == "Gold Ring"
+    assert relaxed["type"] == "Золотое кольцо"
     assert "ilvl" not in relaxed["filters"].get("type_filters", {}).get("filters", {})
     assert relaxed["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
     assert [entry["id"] for entry in relaxed["stats"][0]["filters"]] == [
@@ -156,7 +156,7 @@ def test_unique_with_unknown_name_uses_unique_rarity_filter():
     plans = build(item, MOD_STATS, BASE_TYPES, "ru", selected_stat_ids=set())
     assert plans
     query = plans[0].query
-    assert query["type"] == "Ornate Gauntlets"
+    assert query["type"] == "Изысканные перчатки"
     assert query["filters"]["type_filters"]["filters"]["rarity"]["option"] == "unique"
     assert "name" not in query
 
@@ -171,8 +171,8 @@ def test_unique_known_name_uses_name_and_type_without_rarity_filter():
     plans = build(item, MOD_STATS, BASE_TYPES, "ru", selected_stat_ids=set())
     assert plans
     query = plans[0].query
-    assert query["name"] == "Death Articulated"
-    assert query["type"] == "Ornate Gauntlets"
+    assert query["name"] == "Суставчатая смерть"
+    assert query["type"] == "Изысканные перчатки"
     assert "filters" not in query
 
 
@@ -259,6 +259,47 @@ def test_base_types_from_file_merges_trade2_uniques_and_unique_bases(tmp_path):
     assert base_types.unique_base("Clear Skies") == "Delirium Tablet"
 
 
+def test_resolve_names_use_trade2_names_of_game_language(tmp_path):
+    import json
+
+    (tmp_path / "base_types.json").write_text(
+        json.dumps({"bases": {"ru": {}}, "uniques": {"ru": {}}, "unique_bases": {}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (tmp_path / "trade2_bases.json").write_text(
+        json.dumps(
+            {
+                "ru": {"алый амулет": "Crimson Amulet", "золотое кольцо": "Gold Ring"},
+                "en": {"crimson amulet": "Алый амулет", "gold ring": "Золотое кольцо"},
+                "display_ru": {"алый амулет": "Алый амулет", "золотое кольцо": "Золотое кольцо"},
+                "display_en": {"crimson amulet": "Crimson Amulet", "gold ring": "Gold Ring"},
+                "uniques_ru": {"андвариус": "Andvarius"},
+                "uniques_en": {"andvarius": "Андвариус"},
+                "unique_bases": {"Andvarius": "Gold Ring"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    base_types = BaseTypes.from_file(tmp_path / "base_types.json")
+
+    ru_rare = parse_item_text("Класс предмета: Кольца\nРедкость: Редкий\nТест\nЗолотое кольцо\n")
+    assert ru_rare is not None
+    assert resolve_names(ru_rare, base_types, "ru") == (None, "Золотое кольцо")
+
+    en_rare = parse_item_text("Item Class: Rings\nRarity: Rare\nTest\nGold Ring\n")
+    assert en_rare is not None
+    assert resolve_names(en_rare, base_types, "en") == (None, "Gold Ring")
+
+    ru_unique = parse_item_text("Класс предмета: Кольца\nРедкость: Уникальный\nАндвариус\nЗолотое кольцо\n")
+    assert ru_unique is not None
+    assert resolve_names(ru_unique, base_types, "ru") == ("Андвариус", "Золотое кольцо")
+
+    en_unique = parse_item_text("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n")
+    assert en_unique is not None
+    assert resolve_names(en_unique, base_types, "en") == ("Andvarius", "Gold Ring")
+
+
 def test_ancestral_sword_base_resolves_from_trade2_cache():
     import json
     from pathlib import Path
@@ -276,10 +317,10 @@ def test_ancestral_sword_base_resolves_from_trade2_cache():
         "Осквернено\n"
     )
     assert item is not None
-    assert resolve_names(item, base_types, "ru") == (None, "Ancestral Sword")
+    assert resolve_names(item, base_types, "ru") == (None, "Меч предков")
     plans = build_query_plans(item, MOD_STATS, base_types, "ru", selected_stat_ids=set())
     assert plans
-    assert plans[0].query["type"] == "Ancestral Sword"
+    assert plans[0].query["type"] == "Меч предков"
     assert plans[0].query["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare"
 
 
@@ -363,10 +404,33 @@ def test_build_query_plans_adds_equipment_dps_filters_from_meta():
     assert equipment == {"dps": {"min": 150.0}, "pdps": {"min": 60.5}, "edps": {"min": 80.0}}
 
 
+def test_build_query_plans_adds_rune_sockets_filter_from_meta():
+    item = parse_item_text(RARE_RU)
+    plans = build_query_plans(
+        item,
+        MOD_STATS,
+        BASE_TYPES,
+        "ru",
+        meta={"sockets": 2, "equipment": {"dps": {"min": 150}}},
+    )
+    equipment = plans[0].query["filters"]["equipment_filters"]["filters"]
+    assert equipment == {"dps": {"min": 150.0}, "rune_sockets": {"min": 2}}
+
+    only_sockets = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"sockets": "3"})
+    assert only_sockets[0].query["filters"]["equipment_filters"]["filters"] == {
+        "rune_sockets": {"min": 3}
+    }
+
+    for empty in ("", "abc", 0, -1, None):
+        plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"sockets": empty})
+        assert "equipment_filters" not in plans[0].query.get("filters", {})
+
+
+
 def test_build_query_plans_base_toggle_off_skips_base():
     item = parse_item_text(RARE_RU)
     on_plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": True})
-    assert on_plans[0].query["type"] == "Gold Ring"
+    assert on_plans[0].query["type"] == "Золотое кольцо"
 
     off_plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", meta={"base": False})
     assert off_plans
@@ -462,7 +526,7 @@ def test_build_query_plans_for_tablet_keeps_remaining_uses_filter():
     plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_filters=[])
     assert [plan.name for plan in plans] == ["base"]
     query = plans[0].query
-    assert query["type"] == "Expedition Tablet"
+    assert query["type"] == "Плитка Экспедиции"
     assert query["filters"]["type_filters"]["filters"]["category"] == {"option": "map.tablet"}
     assert query["stats"] == [
         {
@@ -507,7 +571,22 @@ def test_build_query_plans_for_tablet_always_searches_selected_base():
     for meta in ({"base": False}, {"base": True}, {"rarity": "rare", "base": False}):
         plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_filters=[], meta=meta)
         assert plans
-        assert all(plan.query.get("type") == "Expedition Tablet" for plan in plans)
+        assert all(plan.query.get("type") == "Плитка Экспедиции" for plan in plans)
+
+
+def test_build_query_plans_for_tablet_ignores_item_level():
+    item = parse_item_text(TABLET_RU)
+    assert item is not None
+    for meta in (
+        {"level": 82, "rarity": "rare", "corrupted": False},
+        {"level": 82, "rarity": "rare", "corrupted": False, "tablet": True},
+    ):
+        plans = build_query_plans(item, MOD_STATS, BASE_TYPES, "ru", selected_filters=[], meta=meta)
+        assert plans
+        for plan in plans:
+            filters = plan.query.get("filters", {})
+            assert "ilvl" not in filters.get("type_filters", {}).get("filters", {})
+            assert plan.query.get("type") == "Плитка Экспедиции"
 
 
 def test_build_query_plans_without_tablet_uses_has_no_usage_filter():
@@ -540,7 +619,7 @@ def test_build_query_plans_tablet_uses_selected_charges_filter_once():
     assert [plan.name for plan in plans] == ["all_mods", "mods_presence"]
     for plan in plans:
         query = plan.query
-        assert query["type"] == "Expedition Tablet"
+        assert query["type"] == "Плитка Экспедиции"
         usage_entries = [
             entry
             for group in query["stats"]
@@ -563,7 +642,7 @@ def test_build_query_plans_tablet_ui_manages_unchecked_charges_filter():
     )
     assert plans
     assert all("stats" not in plan.query for plan in plans)
-    assert all(plan.query.get("type") == "Expedition Tablet" for plan in plans)
+    assert all(plan.query.get("type") == "Плитка Экспедиции" for plan in plans)
 
 
 def test_build_query_plans_adds_unidentified_filter_from_meta():
@@ -611,7 +690,7 @@ def test_build_query_plans_currency_searches_base_without_rarity_filter():
             "Трусливый\n"
             "--------\n"
             "Уровень предмета: 81\n",
-            "Inscribed Ultimatum",
+            "Начертанный Ультиматум",
         ),
         (
             "Класс предмета: Монеты испытаний\n"
@@ -621,7 +700,7 @@ def test_build_query_plans_currency_searches_base_without_rarity_filter():
             "Уровень области: 80\n"
             "--------\n"
             "Уровень предмета: 81\n",
-            "Djinn Barya",
+            "Бария джинна",
         ),
     )
     for text, expected_type in cases:

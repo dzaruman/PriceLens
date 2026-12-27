@@ -111,7 +111,7 @@ def test_trade_query_for_metadata_level_gem():
     )
     assert len(plans) == 1
     query = plans[0].query
-    assert query["type"] == "Verisium Manifestations"
+    assert query["type"] == "Веризиевые проявления"
     assert query["filters"]["misc_filters"]["filters"]["gem_level"] == {"min": 20, "max": 20}
 
 
@@ -121,7 +121,7 @@ def test_trade_query_for_kalguuran_skill_gem_searches_level_20_only():
     plans = build_query_plans(item, MOD_STATS, BaseTypes(), "ru", selected_filters=[])
     assert [plan.name for plan in plans] == ["base"]
     query = plans[0].query
-    assert query["type"] == "Verisium Manifestations"
+    assert query["type"] == "Веризиевые проявления"
     type_filters = query["filters"]["type_filters"]["filters"]
     assert type_filters["category"] == {"option": "gem.activegem"}
     assert "rarity" not in type_filters
@@ -135,7 +135,7 @@ def test_trade_query_for_kalguuran_support_gem_has_no_level_or_rarity_filter():
     plans = build_query_plans(item, MOD_STATS, BaseTypes(), "ru", selected_filters=[])
     assert [plan.name for plan in plans] == ["base"]
     query = plans[0].query
-    assert query["type"] == "Scouring Flame"
+    assert query["type"] == "Очищающее пламя"
     type_filters = query["filters"]["type_filters"]["filters"]
     assert type_filters["category"] == {"option": "gem.supportgem"}
     assert "rarity" not in type_filters
@@ -164,5 +164,5 @@ def test_mod_price_checker_searches_kalguuran_skill_gem_on_trade():
     assert result.plan == "base"
     assert len(client.searches) == 1
     query = client.searches[0]
-    assert query["type"] == "Verisium Manifestations"
+    assert query["type"] == "Веризиевые проявления"
     assert query["filters"]["misc_filters"]["filters"]["gem_level"] == {"min": 20, "max": 20}

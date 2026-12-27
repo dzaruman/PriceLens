@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pricelens.item_text import Item, parse_uses_line
 from pricelens.mod_stats import ModStats
-from pricelens.trade_query import TABLET_USES_STAT_ID
+from pricelens.trade_query import TABLET_USES_STAT_ID, resolve_category
 
 BG_KEY = "#010203"
 BG_PANEL = "#12141c"
@@ -58,6 +58,9 @@ LISTING_EMPTY_H = 42
 LISTING_FOOTER_H = 66
 AUTO_SEARCH_DELAY_MS = 600
 AUTO_SEARCH_RETRY_MS = 150
+# У плиток начальные границы значений модов ниже ролла на 20 %: так в выборку попадает
+# больший диапазон лотов (у обычных предметов — 10 %).
+TABLET_DISCOUNT_PERCENT = 20.0
 
 # Единое окно прайс-чека: моды слева, лоты и превью справа
 PIPELINE_H = 0
@@ -128,6 +131,12 @@ LISTING_COLUMNS = (
     ("indexed", 210, 92),
     ("seller", 304, 154),
 )
+# У плиток уровень предмета не показывается: колонки «Выставлен» и «Продавец» сдвинуты влево.
+LISTING_COLUMNS_WITHOUT_ILVL = (
+    ("price", 14, 154),
+    ("indexed", 170, 92),
+    ("seller", 264, 154),
+)
 
 
 def _lang_code(language) -> str:
@@ -154,17 +163,18 @@ def parse_number(text) -> float | None:
         return None
 
 
-def discounted_number(value) -> float | None:
-    """Снимает 10% со значения мода с округлением результата в большую сторону."""
+def discounted_number(value, percent: float = 10.0) -> float | None:
+    """Снимает percent % со значения мода с округлением результата в большую сторону."""
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
     if not math.isfinite(number):
         return None
-    reduced = number * 9 / 10
     if number.is_integer():
+        reduced = number * (100 - percent) / 100
         return math.ceil(reduced)
+    reduced = number * (100 - percent) / 100
     return math.ceil(round(reduced, 9) * 100) / 100
 
 
@@ -360,14 +370,16 @@ def _format_bar_value(value: float, digits: int) -> str:
     return format_number(round(float(value), digits))
 
 
-def _build_stat_option(text: str, raw: str, values, kind: str, match, fractured_match) -> ModStat:
+def _build_stat_option(
+    text: str, raw: str, values, kind: str, match, fractured_match, discount_percent: float = 10.0
+) -> ModStat:
     value = values[0] if values else None
     better = match.better if match else 1
     placeholders = match.placeholders if match else 1
     min_text = ""
     max_text = ""
     if match and value is not None and placeholders == 1 and better != 0:
-        adjusted = discounted_number(value)
+        adjusted = discounted_number(value, discount_percent)
         if adjusted is not None:
             if better < 0:
                 max_text = format_number(adjusted)
@@ -396,8 +408,17 @@ def _build_stat_option(text: str, raw: str, values, kind: str, match, fractured_
     )
 
 
-def _build_uses_stat(text: str, raw: str, value: int) -> ModStat:
-    """Свойство плитки «Осталось зарядов - N» / «N uses remaining» как фильтр trade2."""
+def _build_uses_stat(text: str, raw: str, value: int, discount_percent: float = 0.0) -> ModStat:
+    """Свойство плитки «Осталось зарядов - N» / «N uses remaining» как фильтр trade2.
+
+    С discount_percent > 0 нижняя граница зарядов снижается на этот процент (например, 10 → 8),
+    чтобы охватить лоты с меньшим остатком зарядов.
+    """
+    low = value
+    if discount_percent > 0:
+        adjusted = discounted_number(value, discount_percent)
+        if adjusted is not None:
+            low = int(adjusted)
     return ModStat(
         text=text,
         raw=raw,
@@ -408,7 +429,7 @@ def _build_uses_stat(text: str, raw: str, value: int) -> ModStat:
         value=float(value),
         better=1,
         placeholders=1,
-        min_text=str(value),
+        min_text=str(low),
         max_text=str(value),
         selected=True,
     )
@@ -420,6 +441,9 @@ def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: s
     lang = _lang_code(language)
     stats = mod_stats or ModStats()
     weapon = bool(item.is_weapon)
+    is_tablet = item.uses_remaining is not None or resolve_category(item) == "map.tablet"
+    discount_percent = TABLET_DISCOUNT_PERCENT if is_tablet else 10.0
+    uses_discount = TABLET_DISCOUNT_PERCENT if is_tablet else 0.0
     options: list[ModOption] = []
     for mod in item.mods:
         mod_kind = mod.kind if mod.kind in _MATCH_KINDS else "explicit"
@@ -430,7 +454,7 @@ def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: s
             if uses is None and line.raw:
                 uses = parse_uses_line(line.raw)
             if uses is not None:
-                stat_options.append(_build_uses_stat(line.text, line.raw, uses))
+                stat_options.append(_build_uses_stat(line.text, line.raw, uses, uses_discount))
                 continue
             match = stats.match(line.text, lang, kind, weapon=weapon)
             if match is None and line.raw:
@@ -438,7 +462,11 @@ def build_mod_options(item: Item | None, mod_stats: ModStats | None, language: s
             fractured_match = stats.match_kind(line.text, lang, "fractured", weapon=weapon)
             if fractured_match is None and line.raw:
                 fractured_match = stats.match_kind(line.raw, lang, "fractured", weapon=weapon)
-            stat_options.append(_build_stat_option(line.text, line.raw, line.values, kind, match, fractured_match))
+            stat_options.append(
+                _build_stat_option(
+                    line.text, line.raw, line.values, kind, match, fractured_match, discount_percent
+                )
+            )
         matched = any(stat.matched for stat in stat_options)
         options.append(
             ModOption(
@@ -646,12 +674,22 @@ def _point_in_window(window, x: int, y: int) -> bool:
 
 
 class ListingWindow:
-    def __init__(self, parent, language: str = "ru", on_close=None, on_move=None, on_open_search=None, on_search=None) -> None:
+    def __init__(
+        self,
+        parent,
+        language: str = "ru",
+        on_close=None,
+        on_move=None,
+        on_open_search=None,
+        on_search=None,
+        is_tablet: bool = False,
+    ) -> None:
         import tkinter as tk
 
         self._tk = tk
         self._parent = parent
         self._language = _lang_code(language)
+        self._is_tablet = bool(is_tablet)
         self._on_close = on_close
         self._on_move = on_move
         self._on_open_search = on_open_search
@@ -841,8 +879,9 @@ class ListingWindow:
         title = "Найденные предметы" if self._language == "ru" else "Listings"
         self._text(16, 12, title, FONT_FAMILY, 14, NAME_FG, weight="bold")
 
+        columns = self._columns()
         header_labels = self._column_headers()
-        for (key, x, width), label in zip(LISTING_COLUMNS, header_labels):
+        for (key, x, width), label in zip(columns, header_labels):
             self._text(x, 41, label, FONT_FAMILY, 10.5, MUTED_FG, weight="semibold")
         self._line(14, 62, W - 14, 62, C_SEP, 1.0)
 
@@ -863,7 +902,7 @@ class ListingWindow:
                     self._poly(8, y, W - 8, y + LISTING_ROW_H - 2, 3, fill="#0f151c")
                 values = self._row_values(row)
                 row_currency = str(row.get("currency") or "")
-                for (key, x, width), value in zip(LISTING_COLUMNS, values):
+                for (key, x, width), value in zip(columns, values):
                     weight = "semibold" if key == "price" else "normal"
                     text_x = x
                     if key == "price":
@@ -911,7 +950,15 @@ class ListingWindow:
         if not disabled:
             self._button_rect = (bx0, by0, bx1, by1)
 
+    def _columns(self) -> tuple:
+        """Колонки списка лотов: у плиток уровень предмета не показывается."""
+        if self._is_tablet:
+            return LISTING_COLUMNS_WITHOUT_ILVL
+        return LISTING_COLUMNS
+
     def _column_headers(self) -> list[str]:
+        if self._is_tablet:
+            return ["Цена", "Выставлен", "Продавец"] if self._language == "ru" else ["Price", "Listed", "Seller"]
         if self._language == "ru":
             return ["Цена", "Уровень", "Выставлен", "Продавец"]
         return ["Price", "Level", "Listed", "Seller"]
@@ -922,6 +969,8 @@ class ListingWindow:
         level = "—" if ilvl in (None, "") else str(ilvl)
         when = _fit(format_indexed(row.get("indexed"), self._language), 14)
         seller = _fit(row.get("seller") or "—", 21)
+        if self._is_tablet:
+            return [price, when, seller]
         return [price, level, when, seller]
 
     def _currency_icon(self, currency: str):
@@ -1459,11 +1508,13 @@ class ModMenuWindow:
         self._is_tablet = bool(meta.get("tablet"))
         self._is_currency = rarity == "currency"
         self._meta = {
-            "level": str(meta.get("level") or ""),
+            # У плиток уровень предмета скрыт и в поиске не участвует.
+            "level": "" if self._is_tablet else str(meta.get("level") or ""),
             "rarity": rarity,
             "corrupted": bool(meta.get("corrupted")),
             "base": True if (self._is_tablet or self._is_currency) else bool(meta.get("base", False)),
             "unidentified": bool(meta.get("unidentified")),
+            "sockets": str(meta.get("sockets") or ""),
         }
         weapon = meta.get("weapon") if isinstance(meta.get("weapon"), dict) else {}
         self._weapon = {
@@ -1550,6 +1601,11 @@ class ModMenuWindow:
         self._level_var.trace_add(
             "write",
             lambda *_a, v=self._level_var: (self._meta.__setitem__("level", v.get()), self._schedule_auto_search()),
+        )
+        self._sockets_var = tk.StringVar(master=self.window, value=self._meta["sockets"])
+        self._sockets_var.trace_add(
+            "write",
+            lambda *_a, v=self._sockets_var: (self._meta.__setitem__("sockets", v.get()), self._schedule_auto_search()),
         )
         self._dps_vars: dict = {}
         for key, _x in DPS_FIELDS:
@@ -1963,9 +2019,16 @@ class ModMenuWindow:
         if summary:
             self._text(x0 + 14, top + 36, _fit(summary, 54), FONT_FAMILY, 11.5, MUTED_FG)
 
+        is_tablet = getattr(self, "_is_tablet", False)
         head_y = top + LISTING_HEADER_BLOCK - 22.0
-        headers = ("Цена", "Ур.", "Выставлен", "Продавец") if ru else ("Price", "Lvl", "Listed", "Seller")
-        for rx, label in zip((12.0, 124.0, 164.0, 266.0), headers):
+        if is_tablet:
+            # У плиток уровень предмета не показывается — колонки сдвинуты влево.
+            headers = ("Цена", "Выставлен", "Продавец") if ru else ("Price", "Listed", "Seller")
+            columns = (12.0, 124.0, 226.0)
+        else:
+            headers = ("Цена", "Ур.", "Выставлен", "Продавец") if ru else ("Price", "Lvl", "Listed", "Seller")
+            columns = (12.0, 124.0, 164.0, 266.0)
+        for rx, label in zip(columns, headers):
             self._text(x0 + rx, head_y, label, FONT_FAMILY, 10.5, MUTED_FG, weight="semibold")
         self._line(x0 + 10, top + LISTING_HEADER_BLOCK - 2.0, x0 + Wc - 10, top + LISTING_HEADER_BLOCK - 2.0, C_SEP, 1.0)
 
@@ -1978,9 +2041,13 @@ class ModMenuWindow:
             for i in range(min(max_visible, 7)):
                 yy = rows_top + i * LISTING_ROW_H
                 self._poly(x0 + 12, yy + 9, x0 + 98, yy + 17, 3, fill="#171c24", outline="")
-                self._poly(x0 + 124, yy + 9, x0 + 148, yy + 17, 3, fill="#171c24", outline="")
-                self._poly(x0 + 164, yy + 9, x0 + 236, yy + 17, 3, fill="#171c24", outline="")
-                self._poly(x0 + 266, yy + 9, x0 + 360, yy + 17, 3, fill="#171c24", outline="")
+                if not is_tablet:
+                    self._poly(x0 + 124, yy + 9, x0 + 148, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 164, yy + 9, x0 + 236, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 266, yy + 9, x0 + 360, yy + 17, 3, fill="#171c24", outline="")
+                else:
+                    self._poly(x0 + 124, yy + 9, x0 + 196, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 226, yy + 9, x0 + 320, yy + 17, 3, fill="#171c24", outline="")
         elif not rows:
             if self._status:
                 text = self._status
@@ -2010,12 +2077,16 @@ class ModMenuWindow:
                 else:
                     price_x = x0 + 12.0
                 self._text(price_x, cy, price_text, FONT_FAMILY, 11.5, FG_TEXT, anchor="w", weight="semibold")
-                ilvl = row.get("ilvl")
-                self._text(x0 + 124.0, cy, "—" if ilvl in (None, "") else str(ilvl), FONT_FAMILY, 11.5, BODY_FG, anchor="w")
                 when = _fit(format_indexed(row.get("indexed"), self._language), 13)
-                self._text(x0 + 164.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
                 seller = _fit(str(row.get("seller") or "—"), 19)
-                self._text(x0 + 266.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                if is_tablet:
+                    self._text(x0 + 124.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+                    self._text(x0 + 226.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                else:
+                    ilvl = row.get("ilvl")
+                    self._text(x0 + 124.0, cy, "—" if ilvl in (None, "") else str(ilvl), FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                    self._text(x0 + 164.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+                    self._text(x0 + 266.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
                 self._region(x0 + 8, yy, x0 + Wc - 8, yy + LISTING_ROW_H - 2, lambda i=index: self._select_listing(i))
 
         self._line(x0 + 12, footer_top, x0 + Wc - 12, footer_top, C_SEP, 1.0)
@@ -2540,12 +2611,22 @@ class ModMenuWindow:
         label_y = y0 + 8
         field_y = y0 + 20
         ru = self._language == "ru"
-        # Подписи по центру своих полей, шрифт на 1 pt крупнее прежнего
-        self._text(56, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        self._make_meta_entry(12, field_y, self._level_var, size=13.5, width=88)
+        is_tablet = getattr(self, "_is_tablet", False)
+        if is_tablet:
+            # У плиток уровень предмета скрыт и в поиске не участвует — сдвигаем поля влево.
+            rarity_label_x, rarity_x = 63, 12
+            corrupted_label_x, corrupted_x = 152, 122
+            unidentified_label_x, unidentified_x = 242, 192
+        else:
+            # Подписи по центру своих полей, шрифт на 1 pt крупнее прежнего
+            self._text(44, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+            self._make_meta_entry(12, field_y, self._level_var, size=13.5, width=64)
+            rarity_label_x, rarity_x = 133, 82
+            corrupted_label_x, corrupted_x = 222, 192
+            unidentified_label_x, unidentified_x = 436, 386
 
-        self._text(162, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        rar_x, rar_w, rar_h = 106, 112, 28
+        self._text(rarity_label_x, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        rar_x, rar_w, rar_h = rarity_x, 102, 28
         self._rarity_rect = (rar_x, field_y, rar_x + rar_w, field_y + rar_h)
         self._poly(rar_x, field_y, rar_x + rar_w, field_y + rar_h, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.1)
         self._text(rar_x + rar_w / 2.0 - 5, field_y + rar_h / 2, self._rarity_label(), FONT_FAMILY, 13, FG_TEXT, anchor="center")
@@ -2553,20 +2634,23 @@ class ModMenuWindow:
         self._region(rar_x, field_y, rar_x + rar_w, field_y + rar_h, self._open_rarity_menu)
 
         self._draw_meta_toggle(
-            "Осквернён" if ru else "Corrupted", 266, label_y, 224, field_y, 84, 28,
+            "Осквернён" if ru else "Corrupted", corrupted_label_x, label_y, corrupted_x, field_y, 60, 28,
             bool(self._meta.get("corrupted", False)), self._toggle_corrupted, ru,
         )
 
-        # Для плиток и валюты поиск всегда идёт по выбранной базе — переключатель «База» скрыт.
+        # Для плиток и валюты поиск всегда идёт по выбранной базе — переключатель «База» скрыт,
+        # как и фильтр гнёзд (у плиток и валюты гнёзд не бывает).
         is_currency = getattr(self, "_is_currency", False) or self._meta.get("rarity") == "currency"
-        if not getattr(self, "_is_tablet", False) and not is_currency:
+        if not is_tablet and not is_currency:
             self._draw_meta_toggle(
-                "База" if ru else "Base", 353, label_y, 314, field_y, 78, 28,
+                "База" if ru else "Base", 290, label_y, 260, field_y, 60, 28,
                 bool(self._meta.get("base", False)), self._toggle_base, ru,
             )
+            self._text(352, label_y, "Гнёзда" if ru else "Sockets", FONT_FAMILY, 11, MUTED_FG, anchor="center")
+            self._make_meta_entry(328, field_y, self._sockets_var, size=13.5, width=48)
 
         self._draw_meta_toggle(
-            "Неопознан" if ru else "Unidentified", 442, label_y, 398, field_y, 88, 28,
+            "Неопознан" if ru else "Unidentified", unidentified_label_x, label_y, unidentified_x, field_y, 100, 28,
             bool(self._meta.get("unidentified", False)), self._toggle_unidentified, ru,
         )
         hy = y0 + META_H
@@ -3075,12 +3159,14 @@ class ModMenuWindow:
 
     def meta_payload(self) -> dict:
         level = None
-        raw_level = str(self._meta.get("level") or "").strip()
-        if raw_level:
-            try:
-                level = int(raw_level)
-            except ValueError:
-                level = None
+        # У плиток уровень предмета в поиске не участвует.
+        if not getattr(self, "_is_tablet", False):
+            raw_level = str(self._meta.get("level") or "").strip()
+            if raw_level:
+                try:
+                    level = int(raw_level)
+                except ValueError:
+                    level = None
         is_currency = self._meta.get("rarity") == "currency"
         payload = {
             "level": level,
@@ -3109,6 +3195,17 @@ class ModMenuWindow:
                 equipment[key] = {"min": value}
         if equipment:
             payload["equipment"] = equipment
+        sockets = None
+        raw_sockets = str(self._meta.get("sockets") or "").strip()
+        if raw_sockets:
+            try:
+                sockets = int(raw_sockets)
+            except ValueError:
+                sockets = None
+            if sockets is not None and sockets < 0:
+                sockets = None
+        if sockets is not None and not is_currency and not getattr(self, "_is_tablet", False):
+            payload["sockets"] = sockets
         return payload
 
     def _cancel_auto_search(self) -> None:

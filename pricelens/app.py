@@ -22,6 +22,7 @@ from pricelens.unique_jewels import (
     jewel_by_item_id,
     jewel_choices_for_item,
     jewel_item_text,
+    jewel_price_from_snapshot,
 )
 from pricelens.mod_menu import ListingWindow, ModMenuWindow, build_mod_options, mod_menu_title
 from pricelens.mod_pricing import ModPriceChecker, ModPriceResult
@@ -92,6 +93,10 @@ class PriceEngine:
         self.league = self.config.get("league", "")
         self.refresh_minutes = self.config.get("refresh_minutes", 10)
         self.snapshot: dict = _empty_snapshot(self.league)
+        # Снимок уникальных цен poe.ninja (уникальные самоцветы и др. предметы):
+        # даёт цену в быстром скане для предметов вне основного снимка.
+        self.unique_snapshot: dict | None = None
+        self._unique_checked_at: float = 0.0
         self.dictionary: Dictionary | None = None
         self._name_attempts: set[str] = set()
         self._lock = threading.Lock()
@@ -130,11 +135,32 @@ class PriceEngine:
                     return False
             with self._lock:
                 self.snapshot = snapshot
+            self._refresh_unique(force=force)
             if self.dictionary is not None:
                 self._sync_names(snapshot)
             return True
         finally:
             self._refresh_lock.release()
+
+    def _refresh_unique(self, force: bool = False) -> None:
+        """Подтянуть снимок уникальных цен poe.ninja (нужен для быстрого скана уникальных самоиветов)."""
+        now = time.time()
+        try:
+            interval = max(1.0, float(self.refresh_minutes or 10)) * 60.0
+        except (TypeError, ValueError):
+            interval = 600.0
+        if not force and self._unique_checked_at and now - self._unique_checked_at < interval:
+            return
+        self._unique_checked_at = now
+        try:
+            snapshot = get_unique_prices(
+                self.league, self.cache_dir, UNIQUE_PRICE_CATEGORIES
+            )
+        except Exception:
+            snapshot = None
+        if isinstance(snapshot, dict):
+            with self._lock:
+                self.unique_snapshot = snapshot
 
     def _sync_names(self, snapshot: dict) -> None:
         """Подтянуть названия новых предметов с poe2db и пересобрать словарь."""
@@ -168,6 +194,8 @@ class PriceEngine:
             self.league = league
             self.config["league"] = league
             self.snapshot = _empty_snapshot(league)
+            self.unique_snapshot = None
+            self._unique_checked_at = 0.0
         return True
 
     def set_refresh_minutes(self, minutes) -> bool:
@@ -204,8 +232,21 @@ class PriceEngine:
             return False
         with self._lock:
             snapshot = self.snapshot
+            unique_snapshot = self.unique_snapshot
         items = snapshot.get("items") if isinstance(snapshot, dict) else None
-        return isinstance(items, dict) and item_id in items
+        if isinstance(items, dict) and item_id in items:
+            return True
+        return jewel_price_from_snapshot(jewel_by_item_id(item_id), unique_snapshot) is not None
+
+    def _unique_price_div(self, item_id: str | None) -> float | None:
+        if not item_id:
+            return None
+        jewel = jewel_by_item_id(item_id)
+        if jewel is None:
+            return None
+        with self._lock:
+            unique_snapshot = self.unique_snapshot
+        return jewel_price_from_snapshot(jewel, unique_snapshot)
 
     def _price_components(self, item_id: str | None):
         if not item_id:
@@ -213,16 +254,18 @@ class PriceEngine:
         with self._lock:
             snapshot = self.snapshot
         items = snapshot.get("items") if isinstance(snapshot, dict) else None
-        if not isinstance(items, dict):
-            return None
-        item = items.get(item_id)
-        if not isinstance(item, dict):
-            return None
-        try:
-            price_div = float(item.get("price_div") or 0)
-        except (TypeError, ValueError):
-            return None
-        if price_div <= 0:
+        item = items.get(item_id) if isinstance(items, dict) else None
+        price_div = None
+        if isinstance(item, dict):
+            try:
+                price_div = float(item.get("price_div") or 0)
+            except (TypeError, ValueError):
+                price_div = None
+            if price_div is not None and price_div <= 0:
+                price_div = None
+        if price_div is None:
+            price_div = self._unique_price_div(item_id)
+        if price_div is None or price_div <= 0:
             return None
         rates = snapshot.get("rates") if isinstance(snapshot.get("rates"), dict) else {}
         try:
@@ -1165,6 +1208,7 @@ def run(config_path: str = "config.json") -> None:
             window = ListingWindow(
                 overlay.root,
                 language=lang,
+                is_tablet=True,
                 on_close=tablet_window_closed,
                 on_open_search=lambda: open_url(
                     str(getattr(tablet_trade_state.get("window"), "_search_url", "") or "")
@@ -1454,9 +1498,19 @@ def run(config_path: str = "config.json") -> None:
             except Exception:
                 pass
 
-    listener = HotkeyListener(on_press=scan_event.set, on_error=on_hotkey_error)
+    def game_is_active() -> bool:
+        return is_game_foreground(game_title)
+
+    listener = HotkeyListener(
+        on_press=scan_event.set,
+        on_error=on_hotkey_error,
+        is_active=game_is_active,
+    )
     mod_listener = HotkeyListener(
-        on_press=mod_event.set, on_error=on_hotkey_error, hotkey_id=0x504D
+        on_press=mod_event.set,
+        on_error=on_hotkey_error,
+        hotkey_id=0x504D,
+        is_active=game_is_active,
     )
 
     def set_scan_hotkey(spec: str) -> bool:

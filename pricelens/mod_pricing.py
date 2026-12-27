@@ -13,7 +13,7 @@ from pricelens.item_text import Item, parse_item_text, parse_uses_line
 from pricelens.mod_stats import BaseTypes, ModStats, strip_trade_tags
 from pricelens.price_estimate import estimate_from_listings
 from pricelens.trade_client import TradeClient, resolve_site_host, resolve_trade_host, search_url
-from pricelens.trade_query import QueryPlan, build_query_plans
+from pricelens.trade_query import QueryPlan, build_query_plans, resolve_category
 
 def _currency_ru_path() -> Path:
     candidates: list[Path] = []
@@ -536,7 +536,13 @@ class ModPriceChecker:
         if item is None:
             return ModPriceResult(error="not_item")
         if isinstance(meta, dict):
-            if meta.get("level") not in (None, ""):
+            # Уровень предмета у плиток не учитывается: на trade2 ilvl плитки ничего не решает.
+            is_tablet_meta = (
+                bool(meta.get("tablet"))
+                or item.uses_remaining is not None
+                or resolve_category(item) == "map.tablet"
+            )
+            if not is_tablet_meta and meta.get("level") not in (None, ""):
                 try:
                     item.item_level = int(meta.get("level"))
                 except (TypeError, ValueError):
@@ -588,7 +594,8 @@ class ModPriceChecker:
                 meta_token = json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str)
             except (TypeError, ValueError):
                 meta_token = str(meta)
-        trade_host = resolve_trade_host(self.config.get("trade_site", "www"), lang)
+        # Язык игры определяет базу trade2: ru — русская, en — английская.
+        trade_host = resolve_trade_host(self.config.get("trade_site", "auto"), lang)
         cache_payload = f"{league}|{trade_host}|{lang}|{item_text.strip()}|{selection_token}|{values_token}|{filters_token}|{meta_token}"
         key = hashlib.sha1(cache_payload.encode("utf-8")).hexdigest()
         try:

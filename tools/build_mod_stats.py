@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -380,6 +381,79 @@ def merge_live_trade2_stats(
     return stats, report
 
 
+_AFFINITY_STAT_RE = re.compile(r"^Grants (Lesser|Moderate|Greater) (.+) Affinity$")
+
+# Тексты уникального алмаза «Наказ Бледного владыки» (Pale Sovereign's Demand):
+# не фильтры trade2, а шаблоны для перевода и подсказок.
+UNIQUE_AFFINITY_TEMPLATES: tuple[tuple[str, str], ...] = (
+    ("Grants a random Lesser Affinity", "Дарует случайное Lesser Affinity"),
+    ("Grants a random Moderate Affinity", "Дарует случайное Moderate Affinity"),
+    ("Grants (0-1) random Greater Affinity", "Дарует (0-1) случайное Greater Affinity"),
+)
+
+
+def merge_affinity_stats(stats: list[dict], live_texts: dict[str, str]) -> tuple[list[dict], dict]:
+    """Добавить в словарь свойства-аффинитеты (например, алмаза «Наказ Бледного владыки»).
+
+    В trade2 каждый аффинитет — отдельный option-стат с id вида explicit.stat_1867001943|7
+    («Grants Lesser Vitae Affinity»); русский клиент показывает ту же строку как
+    «Дарует Lesser Vitae Affinity». Плюс три текстовых шаблона самого уникального алмаза.
+    """
+    report: dict = {"added": []}
+    if not live_texts:
+        return stats, report
+    by_en: dict[str, dict] = {}
+    for entry in stats:
+        for text in ((entry.get("matchers") or {}).get("en") or []):
+            key = normalize_mod_text(text)
+            if key:
+                by_en.setdefault(key, entry)
+    for stat_id, raw_text in live_texts.items():
+        text = str(raw_text or "")
+        match = _AFFINITY_STAT_RE.match(text)
+        if not match or "|" not in str(stat_id):
+            continue
+        tier, name = match.group(1), match.group(2)
+        en_key = normalize_mod_text(text)
+        ru_key = normalize_mod_text("Дарует " + text[len("Grants "):])
+        entry = by_en.get(en_key)
+        if entry is None:
+            slug = "grants_" + tier.lower() + "_" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") + "_affinity"
+            entry = {
+                "id": slug,
+                "better": 1,
+                "matchers": {"ru": [ru_key], "en": [en_key]},
+                "ids": {"explicit": str(stat_id)},
+            }
+            stats.append(entry)
+            by_en[en_key] = entry
+            report["added"].append(str(stat_id))
+            continue
+        kind = str(stat_id).split(".", 1)[0]
+        if kind:
+            entry.setdefault("ids", {}).setdefault(kind, str(stat_id))
+        matchers = entry.setdefault("matchers", {})
+        for lang, key in (("ru", ru_key), ("en", en_key)):
+            bucket = matchers.setdefault(lang, [])
+            if key not in bucket:
+                bucket.append(key)
+    for en_text, ru_text in UNIQUE_AFFINITY_TEMPLATES:
+        en_key = normalize_mod_text(en_text)
+        ru_key = normalize_mod_text(ru_text)
+        if not en_key or en_key in by_en:
+            continue
+        entry = {
+            "id": "pale_sovereigns_demand_" + re.sub(r"[^a-z0-9]+", "_", en_text.lower()).strip("_"),
+            "better": 1,
+            "matchers": {"ru": [ru_key], "en": [en_key]},
+            "ids": {},
+        }
+        stats.append(entry)
+        by_en[en_key] = entry
+        report["added"].append(entry["id"])
+    return stats, report
+
+
 def append_extra_stat_variants(
     stats: list[dict],
     live_texts: dict[str, str],
@@ -473,11 +547,13 @@ def build_mod_stats(session, languages=LANGUAGES, base_url: str = EE2_DATA_URL) 
     stats, report = reconcile_stat_entries(stats, live_texts)
     stats, added = merge_live_trade2_stats(stats, live_texts)
     stats, extra = append_extra_stat_variants(stats, live_texts)
+    stats, affinity = merge_affinity_stats(stats, live_texts)
     print(
         f"  сверка с trade2: оставлено {report['kept']}, "
         f"заменено {len(report['remapped'])}, убрано {len(report['dropped'])}; "
         f"добавлено новых статов {len(added['added'])}, шаблонов {len(added['texts'])}; "
-        f"вариантов {len(extra['added'])}/{len(extra['texts'])}",
+        f"вариантов {len(extra['added'])}/{len(extra['texts'])}; "
+        f"аффинитетов {len(affinity['added'])}",
         flush=True,
     )
     return {

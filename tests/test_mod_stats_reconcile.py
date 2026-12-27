@@ -113,6 +113,43 @@ def test_merge_live_trade2_stats_adds_tablet_mods_and_variants():
     ]
 
 
+def test_merge_affinity_stats_adds_affinities_and_unique_templates():
+    from tools.build_mod_stats import merge_affinity_stats
+
+    live = {
+        "explicit.stat_1867001943|7": "Grants Lesser Vitae Affinity",
+        "explicit.stat_3850797892|47": "Grants Moderate Siege Affinity",
+        "explicit.stat_2541588780|1": "Grants Greater Molten Affinity",
+        "explicit.stat_123": "+10 to Strength",
+    }
+    stats, report = merge_affinity_stats([], live)
+    assert len(report["added"]) == 6  # 3 аффинитета + 3 шаблона алмаза
+    parsed = ModStats({"stats": stats})
+    ru = parsed.match("Дарует Lesser Vitae Affinity", "ru", "explicit")
+    assert ru is not None and ru.stat_id == "explicit.stat_1867001943|7"
+    en = parsed.match("Grants Moderate Siege Affinity", "en", "explicit")
+    assert en is not None and en.stat_id == "explicit.stat_3850797892|47"
+    lookup = parsed.lookup("Grants Greater Molten Affinity", "en")
+    assert [m.stat_id for m in lookup] == ["explicit.stat_2541588780|1"]
+    assert parsed.translate("Grants a random Lesser Affinity", "en", "ru") == "Дарует случайное lesser affinity"
+    assert [m.stat_id for m in parsed.lookup("+10 to Strength", "en")] == []
+
+
+def test_cache_mod_stats_has_pale_sovereigns_demand_affinities():
+    from pathlib import Path
+
+    from pricelens.mod_stats import ModStats
+
+    cache = Path(__file__).resolve().parent.parent / "cache" / "mod_stats.json"
+    parsed = ModStats.from_file(cache)
+    match = parsed.match("Дарует Lesser Vitae Affinity", "ru", "explicit")
+    assert match is not None and match.stat_id == "explicit.stat_1867001943|7"
+    match = parsed.match("Grants Moderate Siege Affinity", "en", "explicit")
+    assert match is not None and match.stat_id == "explicit.stat_3850797892|47"
+    assert parsed.match("Дарует случайное Lesser Affinity", "ru") is None  # шаблон без фильтра
+    assert parsed.translate("Grants a random Lesser Affinity", "en", "ru") == "Дарует случайное lesser affinity"
+
+
 def test_mod_stats_entry_without_ids_still_translates():
     stats = ModStats(
         {

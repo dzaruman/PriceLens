@@ -212,7 +212,7 @@ def test_check_never_falls_back_to_modless_query_when_mods_selected():
     assert result.price_div is None
     assert len(client.searches) == 3
     for query in client.searches:
-        assert query["type"] == "Gold Ring"
+        assert query["type"] == "Золотое кольцо"
         stat_ids = [entry["id"] for entry in query["stats"][0]["filters"]]
         assert stat_ids == ["explicit.stat_3299347043"]
 
@@ -250,12 +250,45 @@ def test_check_for_tablet_searches_selected_base_and_remaining_uses():
     assert result.total == 5
     assert len(client.searches) == 1
     first = client.searches[0]
-    assert first["type"] == "Expedition Tablet"
+    assert first["type"] == "Плитка Экспедиции"
     assert first["stats"][-1]["filters"][0] == {
         "id": "pseudo.pseudo_number_of_uses_remaining",
         "disabled": False,
         "value": {"min": 10, "max": 10},
     }
+
+
+def test_check_for_tablet_ignores_meta_level():
+    tablet = (
+        "Класс предмета: Плитки\n"
+        "Редкость: Редкий\n"
+        "Фантастический эдикт\n"
+        "Плитка Экспедиции\n"
+        "--------\n"
+        "Уровень предмета: 82\n"
+        "--------\n"
+        "Добавляет калгууранскую экспедицию на карту\n"
+        "Осталось зарядов - 10\n"
+        "--------\n"
+    )
+    base_types = BaseTypes({"bases": {"ru": {"Плитка Экспедиции": "Expedition Tablet"}}})
+    client = FakeClient(
+        [{"id": "q1", "total": 3, "result": ["a", "b"]}],
+        listings=LISTINGS,
+    )
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=base_types, client=client)
+    checker.check(
+        tablet,
+        language="ru",
+        league="Standard",
+        chaos_per_div=20,
+        exalted_per_div=300,
+        selected_filters=[],
+        meta={"level": 82, "tablet": True, "rarity": "rare", "corrupted": False, "base": False},
+    )
+    assert len(client.searches) == 1
+    type_filters = client.searches[0].get("filters", {}).get("type_filters", {}).get("filters", {})
+    assert "ilvl" not in type_filters
 
 
 def test_check_for_tablet_keeps_remaining_uses_filter_without_listings():
@@ -291,8 +324,73 @@ def test_check_for_tablet_keeps_remaining_uses_filter_without_listings():
     assert result.total == 0
     assert len(client.searches) == 1
     query = client.searches[0]
-    assert query["type"] == "Expedition Tablet"
+    assert query["type"] == "Плитка Экспедиции"
     assert query["stats"][-1]["filters"][0]["id"] == "pseudo.pseudo_number_of_uses_remaining"
+
+
+def test_check_searches_russian_base_for_ru_and_english_base_for_en():
+    from pricelens.trade_client import RateLimiter, TradeClient
+
+    class Resp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+            self.headers = {}
+
+        def json(self):
+            return self._payload
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, **kwargs):
+            self.calls.append(("POST", url, kwargs))
+            return Resp({"id": "qid", "total": 1, "result": ["id1"]})
+
+        def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            return Resp(
+                {"result": [{"listing": {"price": {"amount": 30, "currency": "chaos"}}}]}
+            )
+
+    session = Session()
+    client = TradeClient(
+        session=session,
+        league="Standard",
+        limiter=RateLimiter(min_interval=0, sleep=lambda _s: None),
+    )
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BASE_TYPES, client=client)
+
+    ru_result = checker.check(RARE_RU, language="ru", league="Standard", chaos_per_div=20)
+    assert ru_result.search_url.startswith(
+        "https://ru.pathofexile.com/trade2/search/poe2/Standard/"
+    )
+    ru_post = [call for call in session.calls if call[0] == "POST"][0]
+    assert ru_post[1] == "https://ru.pathofexile.com/api/trade2/search/poe2/Standard"
+    assert ru_post[2]["json"]["query"]["type"] == "Золотое кольцо"
+    ru_get = [call for call in session.calls if call[0] == "GET"][0]
+    assert ru_get[1].startswith("https://ru.pathofexile.com/api/trade2/fetch/")
+    assert ru_get[2]["params"] == {"query": "qid"}
+
+    session.calls.clear()
+    rare_en = (
+        "Item Class: Rings\n"
+        "Rarity: Rare\n"
+        "Grim Loop\n"
+        "Gold Ring\n"
+        "--------\n"
+        "Item Level: 84\n"
+    )
+    en_result = checker.check(rare_en, language="en", league="Standard", chaos_per_div=20)
+    assert en_result.search_url.startswith(
+        "https://www.pathofexile.com/trade2/search/poe2/Standard/"
+    )
+    en_post = [call for call in session.calls if call[0] == "POST"][0]
+    assert en_post[1] == "https://www.pathofexile.com/api/trade2/search/poe2/Standard"
+    assert en_post[2]["json"]["query"]["type"] == "Gold Ring"
+    en_get = [call for call in session.calls if call[0] == "GET"][0]
+    assert en_get[1].startswith("https://www.pathofexile.com/api/trade2/fetch/")
 
 
 def test_preview_stats_shows_tablet_uses_remaining():

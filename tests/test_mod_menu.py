@@ -86,7 +86,7 @@ def test_build_mod_options_includes_tablet_charges_filter():
     assert option.selected is True
     stat = option.stats[0]
     assert stat.stat_id == TABLET_USES_STAT_ID
-    assert stat.min_text == "10"
+    assert stat.min_text == "8"
     assert stat.max_text == "10"
     assert stat.selected is True
     filters = selected_filters(options)
@@ -95,7 +95,7 @@ def test_build_mod_options_includes_tablet_charges_filter():
         {
             "stat_id": TABLET_USES_STAT_ID,
             "stat_ids": [TABLET_USES_STAT_ID],
-            "min": 10.0,
+            "min": 8.0,
             "max": 10.0,
         }
     ]
@@ -113,7 +113,7 @@ def test_build_mod_options_includes_tablet_charges_filter():
     en_options = build_mod_options(en_item, MOD_STATS, "en")
     en_charges = [option for option in en_options if option.text == "7 uses remaining"]
     assert len(en_charges) == 1
-    assert en_charges[0].stats[0].min_text == "7"
+    assert en_charges[0].stats[0].min_text == "6"
     assert en_charges[0].stats[0].max_text == "7"
 
 
@@ -258,6 +258,49 @@ def test_build_mod_options_prefills_value_bounds_from_roll():
     options = build_mod_options(item, MOD_STATS, "ru")
     assert options[0].min_text == "63"
     assert options[0].max_text == ""
+
+
+TABLET_VALUES_RU = (
+    "Класс предмета: Плитки\n"
+    "Редкость: Редкий\n"
+    "Небесный миф\n"
+    "Заражённая плитка\n"
+    "--------\n"
+    "Уровень предмета: 80\n"
+    "--------\n"
+    "Добавляет Заражение на карту\n"
+    "Осталось зарядов - 10\n"
+    "--------\n"
+    "12% увеличение эффективности монстров\n"
+    "--------\n"
+)
+
+TABLET_VALUE_STATS = ModStats(
+    {
+        "stats": [
+            {
+                "id": "map_monster_effectiveness_+%",
+                "better": 1,
+                "matchers": {"ru": ["#% увеличение эффективности монстров"]},
+                "ids": {"explicit": "explicit.stat_2065500219"},
+            }
+        ]
+    }
+)
+
+
+def test_tablet_mod_options_discount_values_by_twenty_percent():
+    item = parse_item_text(TABLET_VALUES_RU)
+    assert item is not None
+    options = build_mod_options(item, TABLET_VALUE_STATS, "ru")
+    mod = next(option for option in options if option.text == "12% увеличение эффективности монстров")
+    assert mod.stats[0].min_text == "10"
+    assert mod.stats[0].max_text == ""
+
+    # Обычные предметы по-прежнему снимают 10 %.
+    ring = parse_item_text(RARE_RU)
+    ring_options = build_mod_options(ring, MOD_STATS, "ru")
+    assert ring_options[0].min_text == "63"
 
 
 DESECRATED_HYBRID_RU = """Класс предмета: Двуручные мечи
@@ -1184,6 +1227,70 @@ def test_tablet_mod_menu_forces_base_and_hides_base_toggle():
     menu._toggle_base()
     assert menu._meta["base"] is False
     assert menu.meta_payload()["base"] is True
+    # Уровень предмета у плиток скрыт и в запрос не попадает, даже если он есть в _meta.
+    menu._meta["level"] = "82"
+    assert menu.meta_payload()["level"] is None
+
+
+def test_meta_payload_includes_sockets_filter():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._meta = {"level": "", "rarity": "rare", "corrupted": False, "sockets": "2"}
+    menu._dps_vars = {}
+    assert menu.meta_payload()["sockets"] == 2
+
+    for invalid in ("", "abc", "-1"):
+        menu._meta["sockets"] = invalid
+        assert "sockets" not in menu.meta_payload()
+
+
+def test_draw_meta_places_sockets_entry_next_to_base_toggle():
+    from pricelens import mod_menu
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._meta = {
+        "level": "80",
+        "rarity": "rare",
+        "corrupted": False,
+        "base": False,
+        "unidentified": False,
+        "sockets": "",
+    }
+    menu._language = "ru"
+    menu._is_tablet = False
+    menu._is_currency = False
+    menu._has_weapon = False
+    menu._is_trial = False
+    menu._level_var = object()
+    menu._sockets_var = object()
+    menu._rarity_label = lambda: "Редкий"
+    texts = []
+    entries = []
+    toggles = []
+    menu._text = lambda x, y, text, *a, **k: texts.append((x, text))
+    menu._poly = lambda *a, **k: None
+    menu._line = lambda *a, **k: None
+    menu._region = lambda *a, **k: None
+    menu._make_meta_entry = lambda x, y, var, **k: entries.append((x, var))
+    menu._draw_meta_toggle = lambda label, lx, ly, x, y, w, h, on, cb, ru: toggles.append((label, lx, x, w))
+    menu._draw_meta()
+
+    assert [entry for entry in entries] == [(12, menu._level_var), (328, menu._sockets_var)]
+    assert (352, "Гнёзда") in texts
+    base_toggle = next(item for item in toggles if item[0] == "База")
+    assert base_toggle[1] < 352 < next(item for item in toggles if item[0] == "Неопознан")[1]
+
+    # У плиток скрыты уровень предмета, переключатель «База» и фильтр гнёзд.
+    menu._is_tablet = True
+    texts.clear()
+    entries.clear()
+    toggles.clear()
+    menu._draw_meta()
+    assert not any("Гнёзда" == text for _x, text in texts)
+    assert not any("Уровень" == text for _x, text in texts)
+    assert entries == []
+    assert {label for label, *_rest in toggles} == {"Осквернён", "Неопознан"}
 
 
 def test_mod_menu_title_includes_category_and_keeps_base_name():
