@@ -28,7 +28,7 @@ C_CARD_LINE = "#3d3220"
 C_DARK = "#080d12"
 C_SEP = "#2a2214"
 
-PANEL_W = 500
+PANEL_W = 844
 HEADER_H = 52
 META_H = 58
 TABLE_HEAD_H = 24
@@ -44,7 +44,7 @@ ROW_MAX_LINES = 2
 META_HEIGHT = 15
 TEXT_WRAP_CHARS = 36
 MAX_ROWS_AREA_FRAC = 0.74
-FIELD_W = 48
+FIELD_W = 46
 FIELD_H = 27
 FIELD_GAP = 0
 FIELD_LABEL_W = 0
@@ -62,12 +62,33 @@ AUTO_SEARCH_RETRY_MS = 150
 # больший диапазон лотов (у обычных предметов — 10 %).
 TABLET_DISCOUNT_PERCENT = 20.0
 
-# Единое окно прайс-чека: моды слева, лоты и превью справа
+# Единое окно прайс-чека: свойства сверху (две колонки аффиксов), лоты и превью снизу.
 PIPELINE_H = 0
 MODS_COL_W = PANEL_W
-LISTING_COL_W = 430
-PREVIEW_COL_W = 275
-UNIFIED_W = MODS_COL_W + LISTING_COL_W + PREVIEW_COL_W
+UNIFIED_W = MODS_COL_W
+LISTING_COL_W = 520
+PREVIEW_COL_W = 318
+BOTTOM_PAD = 2
+
+# Верхняя часть окна: две колонки «Префиксы» и «Суффиксы» и блок «Прочие моды».
+SIDE_PAD = 12.0
+COL_GAP = 10.0
+AFFIX_COL_W = (MODS_COL_W - SIDE_PAD * 2.0 - COL_GAP) / 2.0
+PREFIX_COL_X = SIDE_PAD
+SUFFIX_COL_X = SIDE_PAD + AFFIX_COL_W + COL_GAP
+OTHER_COL_X = SIDE_PAD
+OTHER_COL_W = MODS_COL_W - SIDE_PAD * 2.0
+COL_HEAD_H = 34.0
+COL_TABLE_HEAD_H = 24.0
+OTHER_TOP_GAP = 4.0
+OTHER_HEAD_H = 26.0
+OTHER_GAP = 8.0
+ROW_PAD_X = 10.0
+ROW_CHECK_COL = 16.0
+ROW_GAP_X = 5.0
+ROW_FRACT_W = 26.0
+STACKED_LISTING_ROWS = 8
+STACKED_LISTING_MIN_ROWS = 5
 MODS_FOOTER_H = 46
 LISTING_HEADER_BLOCK = 84
 LISTING_FOOTER_H = 46
@@ -78,6 +99,16 @@ TRIAL_ROW_H = 28
 TRIAL_NAME_X = 42
 TRIAL_BASE_X = 224
 TRIAL_PRICE_RIGHT = MODS_COL_W - 14
+
+# Положение подписей мета-полей: ширины полей в верхней строке окна.
+META_FIELD_WIDTHS = {
+    "level": 64.0,
+    "rarity": 116.0,
+    "corrupted": 66.0,
+    "base": 66.0,
+    "sockets": 50.0,
+    "unidentified": 90.0,
+}
 
 # Горизонтальная прокрутка текста свойств (модов)
 PROP_TEXT_X = 42.0
@@ -1523,7 +1554,7 @@ class ModMenuWindow:
             if weapon.get(key) is not None
         }
         self._has_weapon = bool(self._weapon)
-        self._rows_top = PIPELINE_H + ROWS_TOP + (DPS_ROW_H if self._has_weapon else 0)
+        self._weapon_h = DPS_ROW_H if self._has_weapon else 0.0
 
         self._scale = self._detect_scale(parent)
         try:
@@ -1536,16 +1567,7 @@ class ModMenuWindow:
 
         screen_h = self._screen_height()
         available_total = max(320.0, screen_h - 28.0)
-        layout_h = self._layout_height()
-        content_needed = max(
-            layout_h + (self._rows_top - PIPELINE_H) + MODS_FOOTER_H,
-            LISTING_HEADER_BLOCK + LISTING_MAX_ROWS * LISTING_ROW_H + LISTING_FOOTER_H + 8,
-            430.0,
-        )
-        self._content_h = min(content_needed, max(300.0, available_total - PIPELINE_H))
-        self._rows_area_h = max(60.0, self._content_h - (self._rows_top - PIPELINE_H) - MODS_FOOTER_H)
-        self._scroll_max = max(0.0, layout_h - self._rows_area_h)
-        self._h_logical = PIPELINE_H + self._content_h
+        self._compute_layout(available_total)
         self._ch = max(1, int(round(self._h_logical * self._scale)))
 
         self.window = tk.Toplevel(parent)
@@ -1728,25 +1750,102 @@ class ModMenuWindow:
             y += TRIAL_ROW_H
         return entries
 
+    def _option_column(self, option: ModOption) -> str:
+        """Колонка свойства: префикс, суффикс или прочие моды."""
+        affix = str(getattr(option, "affix", "") or "")
+        if affix == "prefix":
+            return "prefix"
+        if affix == "suffix":
+            return "suffix"
+        return "other"
+
+    def _partition_options(self) -> dict[str, list[tuple[int, ModOption]]]:
+        parts: dict[str, list[tuple[int, ModOption]]] = {"prefix": [], "suffix": [], "other": []}
+        for index, option in enumerate(getattr(self, "_options", None) or []):
+            parts[self._option_column(option)].append((index, option))
+        return parts
+
+    def _rows_for_items(self, items) -> tuple[list[tuple[float, float, ModOption, int]], float]:
+        rows: list[tuple[float, float, ModOption, int]] = []
+        y = 0.0
+        for index, option in items:
+            h = self._row_height(option)
+            rows.append((y, h, option, index))
+            y += h + ROW_GAP
+        if rows:
+            y -= ROW_GAP
+        return rows, max(0.0, y)
+
+    @staticmethod
+    def _row_metrics(col_w: float) -> dict:
+        """Горизонтальные координаты строки свойства относительно левого края колонки."""
+        width = float(col_w)
+        text_x = ROW_PAD_X + ROW_CHECK_COL + ROW_GAP_X
+        frac_cx = width - ROW_PAD_X - ROW_FRACT_W / 2.0
+        max_x = width - ROW_PAD_X - ROW_FRACT_W - ROW_GAP_X - FIELD_W
+        min_x = max_x - FIELD_W - ROW_GAP_X
+        text_w = max(40.0, min_x - ROW_GAP_X - text_x)
+        return {
+            "width": width,
+            "check_cx": ROW_PAD_X + ROW_CHECK_COL / 2.0,
+            "text_x": text_x,
+            "text_w": text_w,
+            "min_x": min_x,
+            "max_x": max_x,
+            "min_cx": min_x + FIELD_W / 2.0,
+            "max_cx": max_x + FIELD_W / 2.0,
+            "frac_cx": frac_cx,
+        }
+
     def _layout_height(self) -> float:
         if getattr(self, "_is_trial", False):
             entries = self._trial_layout_geometry()
             return float(entries[-1][0] + entries[-1][1]) if entries else 0.0
-        total = 0.0
-        for option in self._options:
-            total += self._row_height(option) + ROW_GAP
-        if self._options:
-            total -= ROW_GAP
-        return total
+        parts = self._partition_options()
+        _, prefix_h = self._rows_for_items(parts["prefix"])
+        _, suffix_h = self._rows_for_items(parts["suffix"])
+        return max(prefix_h, suffix_h)
 
-    def _rows_geometry(self) -> list[tuple[float, float, ModOption]]:
-        ys = []
-        y = 0.0
-        for option in self._options:
-            h = self._row_height(option)
-            ys.append((y, h, option))
-            y += h + ROW_GAP
-        return ys
+    def _compute_layout(self, available_total: float) -> None:
+        """Геометрия окна: свойства сверху по содержимому, лоты и превью снизу."""
+        is_trial = bool(getattr(self, "_is_trial", False))
+        base_top = PIPELINE_H + HEADER_H + META_H + getattr(self, "_weapon_h", 0.0)
+        if is_trial:
+            self._other_geom = []
+            self._other_content_h = 0.0
+            self._other_head_top = None
+            self._columns_top = base_top + TABLE_HEAD_H
+            self._rows_top = self._columns_top
+        else:
+            parts = self._partition_options()
+            self._other_geom, self._other_content_h = self._rows_for_items(parts["other"])
+            if self._other_geom:
+                self._other_head_top = base_top + OTHER_TOP_GAP
+                other_block_h = OTHER_TOP_GAP + OTHER_HEAD_H + self._other_content_h + OTHER_GAP
+            else:
+                self._other_head_top = None
+                other_block_h = 0.0
+            self._columns_top = base_top + other_block_h
+            self._rows_top = self._columns_top + COL_HEAD_H + COL_TABLE_HEAD_H
+
+        content_rows_h = max(self._layout_height(), 80.0)
+        listing_rows = STACKED_LISTING_ROWS
+        bottom_h = LISTING_HEADER_BLOCK + listing_rows * LISTING_ROW_H + LISTING_FOOTER_H
+        top_fixed = self._rows_top + MODS_FOOTER_H
+        if top_fixed + content_rows_h + bottom_h > available_total:
+            max_bottom = available_total - top_fixed - 80.0
+            if max_bottom < bottom_h:
+                fit_rows = int((max_bottom - LISTING_HEADER_BLOCK - LISTING_FOOTER_H) // LISTING_ROW_H)
+                listing_rows = max(STACKED_LISTING_MIN_ROWS, min(STACKED_LISTING_ROWS, fit_rows))
+                bottom_h = LISTING_HEADER_BLOCK + listing_rows * LISTING_ROW_H + LISTING_FOOTER_H
+        self._listing_rows_visible = listing_rows
+        self._bottom_h = bottom_h
+        room = available_total - top_fixed - bottom_h
+        self._rows_area_h = max(80.0, min(content_rows_h, room))
+        self._scroll_max = max(0.0, content_rows_h - self._rows_area_h)
+        self._top_h = self._rows_top + self._rows_area_h + MODS_FOOTER_H
+        self._bottom_top = self._top_h
+        self._h_logical = self._top_h + self._bottom_h
 
     def _font_spec(self, size: float, weight: str = "normal", family: str = FONT_FAMILY):
         if weight == "semibold":
@@ -1871,13 +1970,15 @@ class ModMenuWindow:
 
     def _draw_column_separators(self) -> None:
         H = self._h_logical
-        for x in (MODS_COL_W, MODS_COL_W + LISTING_COL_W):
-            self._line(x, PIPELINE_H + 10.0, x, H - 10.0, "#1d2330", 1.0)
+        bottom_top = getattr(self, "_bottom_top", H)
+        self._line(12, bottom_top, MODS_COL_W - 12, bottom_top, C_SEP, 1.0)
+        sep_x = BOTTOM_PAD + LISTING_COL_W
+        self._line(sep_x, bottom_top + 10.0, sep_x, H - 10.0, "#1d2330", 1.0)
 
     def _draw_mods_footer(self) -> None:
-        H = self._h_logical
+        bottom_top = getattr(self, "_bottom_top", self._h_logical)
         ru = self._language == "ru"
-        y_line = H - MODS_FOOTER_H
+        y_line = bottom_top - MODS_FOOTER_H
         self._line(12, y_line, MODS_COL_W - 12, y_line, C_SEP, 1.0)
         if getattr(self, "_is_trial", False):
             if getattr(self, "_trial_searching", False):
@@ -1893,7 +1994,7 @@ class ModMenuWindow:
         count_text = f"Выбрано {selected} из {matched}" if ru else f"Selected {selected} of {matched}"
         self._text(16, y_line + MODS_FOOTER_H / 2.0, count_text, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
 
-        by1 = H - 9.0
+        by1 = bottom_top - 9.0
         by0 = by1 - 28.0
         clear_w = 66.0
         cx1 = MODS_COL_W - 14.0
@@ -2009,45 +2110,48 @@ class ModMenuWindow:
         return icon
 
     def _draw_listings_column(self) -> None:
-        x0 = MODS_COL_W
+        x0 = BOTTOM_PAD
         Wc = LISTING_COL_W
-        top = PIPELINE_H
+        top = getattr(self, "_bottom_top", PIPELINE_H)
         H = self._h_logical
         ru = self._language == "ru"
-        self._text(x0 + 14, top + 14, "Найденные предметы" if ru else "Listings", FONT_FAMILY, 14, NAME_FG, weight="bold")
+        self._text(x0 + Wc / 2.0, top + 12, "Найденные предметы" if ru else "Listings",
+                   FONT_FAMILY, 14, NAME_FG, anchor="n", weight="bold")
         summary = self._listing_summary()
         if summary:
-            self._text(x0 + 14, top + 36, _fit(summary, 54), FONT_FAMILY, 11.5, MUTED_FG)
+            self._text(x0 + Wc / 2.0, top + 36, _fit(summary, 80), FONT_FAMILY, 11.5, MUTED_FG, anchor="n")
 
         is_tablet = getattr(self, "_is_tablet", False)
         head_y = top + LISTING_HEADER_BLOCK - 22.0
         if is_tablet:
             # У плиток уровень предмета не показывается — колонки сдвинуты влево.
             headers = ("Цена", "Выставлен", "Продавец") if ru else ("Price", "Listed", "Seller")
-            columns = (12.0, 124.0, 226.0)
+            columns = (14.0, 160.0, 300.0)
         else:
             headers = ("Цена", "Ур.", "Выставлен", "Продавец") if ru else ("Price", "Lvl", "Listed", "Seller")
-            columns = (12.0, 124.0, 164.0, 266.0)
+            columns = (14.0, 154.0, 208.0, 330.0)
         for rx, label in zip(columns, headers):
             self._text(x0 + rx, head_y, label, FONT_FAMILY, 10.5, MUTED_FG, weight="semibold")
-        self._line(x0 + 10, top + LISTING_HEADER_BLOCK - 2.0, x0 + Wc - 10, top + LISTING_HEADER_BLOCK - 2.0, C_SEP, 1.0)
+        self._line(x0 + 12, top + LISTING_HEADER_BLOCK - 2.0, x0 + Wc - 12, top + LISTING_HEADER_BLOCK - 2.0, C_SEP, 1.0)
 
         rows_top = top + LISTING_HEADER_BLOCK
         footer_top = H - LISTING_FOOTER_H
         max_visible = max(0, min(LISTING_MAX_ROWS, int((footer_top - rows_top) // LISTING_ROW_H)))
+        if hasattr(self, "_listing_rows_visible"):
+            max_visible = min(max_visible, int(self._listing_rows_visible))
         rows = self._sorted_rows()
 
         if self._searching and not rows:
             for i in range(min(max_visible, 7)):
                 yy = rows_top + i * LISTING_ROW_H
-                self._poly(x0 + 12, yy + 9, x0 + 98, yy + 17, 3, fill="#171c24", outline="")
+                self._poly(x0 + 14, yy + 9, x0 + 104, yy + 17, 3, fill="#171c24", outline="")
                 if not is_tablet:
-                    self._poly(x0 + 124, yy + 9, x0 + 148, yy + 17, 3, fill="#171c24", outline="")
-                    self._poly(x0 + 164, yy + 9, x0 + 236, yy + 17, 3, fill="#171c24", outline="")
-                    self._poly(x0 + 266, yy + 9, x0 + 360, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 154, yy + 9, x0 + 182, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 208, yy + 9, x0 + 292, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 330, yy + 9, x0 + 448, yy + 17, 3, fill="#171c24", outline="")
                 else:
-                    self._poly(x0 + 124, yy + 9, x0 + 196, yy + 17, 3, fill="#171c24", outline="")
-                    self._poly(x0 + 226, yy + 9, x0 + 320, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 160, yy + 9, x0 + 240, yy + 17, 3, fill="#171c24", outline="")
+                    self._poly(x0 + 300, yy + 9, x0 + 408, yy + 17, 3, fill="#171c24", outline="")
         elif not rows:
             if self._status:
                 text = self._status
@@ -2056,7 +2160,7 @@ class ModMenuWindow:
             else:
                 text = "Измените фильтры, чтобы загрузить лоты" if ru else "Adjust filters to load listings"
             center_y = (rows_top + footer_top) / 2.0
-            self._text(x0 + Wc / 2.0, center_y, _fit(text, 56), FONT_FAMILY, 12, MUTED_FG, anchor="center")
+            self._text(x0 + Wc / 2.0, center_y, _fit(text, 64), FONT_FAMILY, 12, MUTED_FG, anchor="center")
         else:
             shown = min(len(rows), max_visible)
             for index in range(shown):
@@ -2072,21 +2176,21 @@ class ModMenuWindow:
                 price_text = _fit(str(row.get("price") or "—"), 14)
                 icon = self._currency_photo(row.get("currency") or "")
                 if icon is not None:
-                    self.canvas.create_image(self._p(x0 + 12), self._p(cy), anchor="w", image=icon, tags=("ui",))
-                    price_x = x0 + 31.0
+                    self.canvas.create_image(self._p(x0 + 14), self._p(cy), anchor="w", image=icon, tags=("ui",))
+                    price_x = x0 + 33.0
                 else:
-                    price_x = x0 + 12.0
+                    price_x = x0 + 14.0
                 self._text(price_x, cy, price_text, FONT_FAMILY, 11.5, FG_TEXT, anchor="w", weight="semibold")
                 when = _fit(format_indexed(row.get("indexed"), self._language), 13)
                 seller = _fit(str(row.get("seller") or "—"), 19)
                 if is_tablet:
-                    self._text(x0 + 124.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
-                    self._text(x0 + 226.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                    self._text(x0 + 160.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+                    self._text(x0 + 300.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
                 else:
                     ilvl = row.get("ilvl")
-                    self._text(x0 + 124.0, cy, "—" if ilvl in (None, "") else str(ilvl), FONT_FAMILY, 11.5, BODY_FG, anchor="w")
-                    self._text(x0 + 164.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
-                    self._text(x0 + 266.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                    self._text(x0 + 154.0, cy, "—" if ilvl in (None, "") else str(ilvl), FONT_FAMILY, 11.5, BODY_FG, anchor="w")
+                    self._text(x0 + 208.0, cy, when, FONT_FAMILY, 11.5, MUTED_FG, anchor="w")
+                    self._text(x0 + 330.0, cy, seller, FONT_FAMILY, 11.5, BODY_FG, anchor="w")
                 self._region(x0 + 8, yy, x0 + Wc - 8, yy + LISTING_ROW_H - 2, lambda i=index: self._select_listing(i))
 
         self._line(x0 + 12, footer_top, x0 + Wc - 12, footer_top, C_SEP, 1.0)
@@ -2116,13 +2220,15 @@ class ModMenuWindow:
             self._region(bx0, by0, bx1, by1, self._open_result_search)
 
     def _draw_preview_column(self) -> None:
-        x0 = MODS_COL_W + LISTING_COL_W
+        x0 = BOTTOM_PAD + LISTING_COL_W + 1.0
         Wp = PREVIEW_COL_W
-        top = PIPELINE_H
+        top = getattr(self, "_bottom_top", PIPELINE_H)
         H = self._h_logical
         ru = self._language == "ru"
-        self._text(x0 + 14, top + 14, "Предмет лота" if ru else "Listing item", FONT_FAMILY, 14, NAME_FG, weight="bold")
-        self._text(x0 + 14, top + 36, "Показывается без отдельного окна" if ru else "Shown inline", FONT_FAMILY, 10.5, "#8d8374")
+        self._text(x0 + Wp / 2.0, top + 12, "Предмет лота" if ru else "Listing item",
+                   FONT_FAMILY, 14, NAME_FG, anchor="n", weight="bold")
+        self._text(x0 + Wp / 2.0, top + 36, "Показывается без отдельного окна" if ru else "Shown inline",
+                   FONT_FAMILY, 10.5, "#8d8374", anchor="n")
         self._line(x0 + 12, top + 62, x0 + Wp - 12, top + 62, C_SEP, 1.0)
 
         rows = self._sorted_rows()
@@ -2221,7 +2327,7 @@ class ModMenuWindow:
                 "fractured": "#a29162",
                 "desecrated": "#c25d38",
             }
-            available = body_bottom - y - 76.0
+            available = body_bottom - y - 60.0
             max_lines = max(2, min(10, int(available // 17.0)))
             display_lines: list[tuple[str, str, bool]] = []
             for mod in mods:
@@ -2381,7 +2487,7 @@ class ModMenuWindow:
         if getattr(self, "_rarity_popup", None) is not None:
             self._close_rarity_popup()
             return
-        rect = getattr(self, "_rarity_rect", None) or (106.0, PIPELINE_H + HEADER_H + 20.0, 218.0, PIPELINE_H + HEADER_H + 48.0)
+        rect = getattr(self, "_rarity_rect", None) or (150.8, PIPELINE_H + HEADER_H + 20.0, 266.8, PIPELINE_H + HEADER_H + 48.0)
         labels = (
             ("normal", "Обычный" if self._language == "ru" else "Normal"),
             ("magic", "Волшебный" if self._language == "ru" else "Magic"),
@@ -2570,7 +2676,7 @@ class ModMenuWindow:
         callback,
         ru: bool,
     ) -> None:
-        self._text(label_x, label_y, label, FONT_FAMILY, 11, MUTED_FG, anchor="center")
+        self._text(label_x, label_y, label, FONT_FAMILY, 11, MUTED_FG, anchor="center", weight="bold")
         self._poly(x, y, x + w, y + h, 3, fill="#33260f" if on else C_DARK,
                    outline=C_GOLD_BRIGHT if on else C_CARD_LINE, width=1.1)
         label_text = ("Да" if on else "Нет") if ru else ("Yes" if on else "No")
@@ -2606,51 +2712,71 @@ class ModMenuWindow:
             width=self._p(width), height=self._p(28), tags=("ui",),
         )
 
+    def _meta_positions(self) -> dict[str, tuple[float, float, float]]:
+        """Координаты (x, ширина, центр) видимых мета-полей в верхней строке окна."""
+        is_tablet = bool(getattr(self, "_is_tablet", False))
+        is_currency = bool(getattr(self, "_is_currency", False)) or self._meta.get("rarity") == "currency"
+        keys: list[str] = []
+        if not is_tablet:
+            keys.append("level")
+        keys.append("rarity")
+        keys.append("corrupted")
+        if not is_tablet and not is_currency:
+            keys.extend(("base", "sockets"))
+        keys.append("unidentified")
+        available = MODS_COL_W - 28.0
+        total = sum(META_FIELD_WIDTHS[key] for key in keys)
+        gap = (available - total) / (len(keys) - 1) if len(keys) > 1 else 0.0
+        x = 14.0
+        positions: dict[str, tuple[float, float, float]] = {}
+        for key in keys:
+            width = META_FIELD_WIDTHS[key]
+            positions[key] = (x, width, x + width / 2.0)
+            x += width + gap
+        return positions
+
     def _draw_meta(self) -> None:
         y0 = PIPELINE_H + HEADER_H
         label_y = y0 + 8
         field_y = y0 + 20
         ru = self._language == "ru"
-        is_tablet = getattr(self, "_is_tablet", False)
-        if is_tablet:
-            # У плиток уровень предмета скрыт и в поиске не участвует — сдвигаем поля влево.
-            rarity_label_x, rarity_x = 63, 12
-            corrupted_label_x, corrupted_x = 152, 122
-            unidentified_label_x, unidentified_x = 242, 192
-        else:
-            # Подписи по центру своих полей, шрифт на 1 pt крупнее прежнего
-            self._text(44, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-            self._make_meta_entry(12, field_y, self._level_var, size=13.5, width=64)
-            rarity_label_x, rarity_x = 133, 82
-            corrupted_label_x, corrupted_x = 222, 192
-            unidentified_label_x, unidentified_x = 436, 386
+        pos = self._meta_positions()
 
-        self._text(rarity_label_x, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-        rar_x, rar_w, rar_h = rarity_x, 102, 28
-        self._rarity_rect = (rar_x, field_y, rar_x + rar_w, field_y + rar_h)
-        self._poly(rar_x, field_y, rar_x + rar_w, field_y + rar_h, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.1)
-        self._text(rar_x + rar_w / 2.0 - 5, field_y + rar_h / 2, self._rarity_label(), FONT_FAMILY, 13, FG_TEXT, anchor="center")
-        self._text(rar_x + rar_w - 9, field_y + rar_h / 2, "▾", FONT_FAMILY, 11, MUTED_FG, anchor="e")
-        self._region(rar_x, field_y, rar_x + rar_w, field_y + rar_h, self._open_rarity_menu)
+        if "level" in pos:
+            x, width, cx = pos["level"]
+            self._text(cx, label_y, "Уровень" if ru else "Level", FONT_FAMILY, 11, MUTED_FG, anchor="center", weight="bold")
+            self._make_meta_entry(x, field_y, self._level_var, size=13.5, width=width)
 
+        x, rar_w, cx = pos["rarity"]
+        self._text(cx, label_y, "Редкость" if ru else "Rarity", FONT_FAMILY, 11, MUTED_FG, anchor="center", weight="bold")
+        self._rarity_rect = (x, field_y, x + rar_w, field_y + 28)
+        self._poly(x, field_y, x + rar_w, field_y + 28, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.1)
+        self._text(x + rar_w / 2.0 - 5, field_y + 14, self._rarity_label(), FONT_FAMILY, 13, FG_TEXT, anchor="center")
+        self._text(x + rar_w - 9, field_y + 14, "▾", FONT_FAMILY, 11, MUTED_FG, anchor="e")
+        self._region(x, field_y, x + rar_w, field_y + 28, self._open_rarity_menu)
+
+        x, width, cx = pos["corrupted"]
         self._draw_meta_toggle(
-            "Осквернён" if ru else "Corrupted", corrupted_label_x, label_y, corrupted_x, field_y, 60, 28,
+            "Осквернён" if ru else "Corrupted", cx, label_y, x, field_y, width, 28,
             bool(self._meta.get("corrupted", False)), self._toggle_corrupted, ru,
         )
 
         # Для плиток и валюты поиск всегда идёт по выбранной базе — переключатель «База» скрыт,
         # как и фильтр гнёзд (у плиток и валюты гнёзд не бывает).
-        is_currency = getattr(self, "_is_currency", False) or self._meta.get("rarity") == "currency"
-        if not is_tablet and not is_currency:
+        if "base" in pos:
+            x, width, cx = pos["base"]
             self._draw_meta_toggle(
-                "База" if ru else "Base", 290, label_y, 260, field_y, 60, 28,
+                "База" if ru else "Base", cx, label_y, x, field_y, width, 28,
                 bool(self._meta.get("base", False)), self._toggle_base, ru,
             )
-            self._text(352, label_y, "Гнёзда" if ru else "Sockets", FONT_FAMILY, 11, MUTED_FG, anchor="center")
-            self._make_meta_entry(328, field_y, self._sockets_var, size=13.5, width=48)
+        if "sockets" in pos:
+            x, width, cx = pos["sockets"]
+            self._text(cx, label_y, "Гнёзда" if ru else "Sockets", FONT_FAMILY, 11, MUTED_FG, anchor="center", weight="bold")
+            self._make_meta_entry(x, field_y, self._sockets_var, size=13.5, width=width)
 
+        x, width, cx = pos["unidentified"]
         self._draw_meta_toggle(
-            "Неопознан" if ru else "Unidentified", unidentified_label_x, label_y, unidentified_x, field_y, 100, 28,
+            "Неопознан" if ru else "Unidentified", cx, label_y, x, field_y, width, 28,
             bool(self._meta.get("unidentified", False)), self._toggle_unidentified, ru,
         )
         hy = y0 + META_H
@@ -2660,12 +2786,7 @@ class ModMenuWindow:
             self._text(TRIAL_NAME_X, hy + 12, "Предмет" if ru else "Item", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
             self._text(TRIAL_BASE_X, hy + 12, "База" if ru else "Base", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
             self._text(TRIAL_PRICE_RIGHT, hy + 12, "Цена" if ru else "Price", FONT_FAMILY, 10, MUTED_FG, anchor="e", weight="semibold")
-        else:
-            self._text(42, hy + 12, "Модификатор" if ru else "Modifier", FONT_FAMILY, 10, MUTED_FG, weight="semibold")
-            self._text(352, hy + 12, "от" if ru else "from", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-            self._text(408, hy + 12, "до" if ru else "to", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-            self._text(460, hy + 12, "Раскол" if ru else "Fractured", FONT_FAMILY, 10, MUTED_FG, anchor="center", weight="semibold")
-        self._line(12, hy + TABLE_HEAD_H - 1, MODS_COL_W - 12, hy + TABLE_HEAD_H - 1, C_SEP, 1.0)
+            self._line(12, hy + TABLE_HEAD_H - 1, MODS_COL_W - 12, hy + TABLE_HEAD_H - 1, C_SEP, 1.0)
 
     def _draw_weapon_row(self, top: float, ru: bool) -> float:
         self._line(14, top + 1, MODS_COL_W - 14, top + 1, C_SEP, 1.0)
@@ -2737,34 +2858,138 @@ class ModMenuWindow:
             )
             row_index += 1
 
-    def _draw_rows(self) -> None:
-        rows_top = self._rows_top
-        area_h = self._rows_area_h
-        scroll = min(self._scroll, self._scroll_max)
+    def _draw_centered_title(self, x0: float, x1: float, cy: float, title: str, count: int) -> None:
+        text = str(title).upper()
+        title_w = self._text_width(text, 10, "semibold")
+        count_text = str(count)
+        count_w = max(20.0, self._text_width(count_text, 10, "semibold") + 12.0)
+        diamond = 7.0
+        gap = 7.0
+        total = diamond + gap + title_w + gap + count_w
+        start = (x0 + x1) / 2.0 - total / 2.0
+        cx = start + diamond / 2.0
+        self.canvas.create_polygon(
+            self._p(cx), self._p(cy - 4.0),
+            self._p(cx + 4.0), self._p(cy),
+            self._p(cx), self._p(cy + 4.0),
+            self._p(cx - 4.0), self._p(cy),
+            fill=C_GOLD, outline="", tags=("ui",),
+        )
+        tx = start + diamond + gap
+        self._text(tx, cy, text, FONT_FAMILY, 10, MUTED_FG, anchor="w", weight="semibold")
+        chip_x0 = tx + title_w + gap
+        self._poly(chip_x0, cy - 8.0, chip_x0 + count_w, cy + 8.0, 3, fill=C_DARK, outline=C_CARD_LINE, width=1.0)
+        self._text(chip_x0 + count_w / 2.0, cy, count_text, FONT_FAMILY, 10, BODY_FG, anchor="center", weight="semibold")
 
+    def _draw_clear_link(self, x1: float, cy: float, col_key: str, enabled: bool) -> None:
+        label = "снять" if self._language == "ru" else "clear"
+        label_w = self._text_width(label, 11)
+        color = "#8d8374" if enabled else "#5a524a"
+        self._text(x1 - 10.0, cy, label, FONT_FAMILY, 11, color, anchor="e")
+        if enabled:
+            self._region(x1 - 16.0 - label_w, cy - 11.0, x1 - 6.0, cy + 11.0,
+                         lambda key=col_key: self._clear_column(key))
+
+    def _clear_column(self, col_key: str) -> None:
+        changed = False
+        for option in getattr(self, "_options", None) or []:
+            if self._option_column(option) != col_key:
+                continue
+            if option.matched and option.selected:
+                option.selected = False
+                changed = True
+            for stat in option.stats:
+                if stat.selected:
+                    stat.selected = False
+                    changed = True
+        if changed:
+            self._render()
+            self._schedule_auto_search()
+
+    def _draw_other_section(self) -> None:
+        rows = getattr(self, "_other_geom", None) or []
+        head_top = getattr(self, "_other_head_top", None)
+        if not rows or head_top is None:
+            return
+        ru = self._language == "ru"
+        x0 = OTHER_COL_X
+        x1 = x0 + OTHER_COL_W
+        cy = head_top + OTHER_HEAD_H / 2.0
+        matched_count = sum(1 for _t, _h, o, _i in rows if o.matched)
+        self._draw_centered_title(x0, x1, cy, "Прочие моды" if ru else "Other mods", matched_count)
+        self._draw_clear_link(
+            x1, cy, "other",
+            any(bool(o.matched and o.selected) for _t, _h, o, _i in rows),
+        )
+        card_top = head_top + OTHER_HEAD_H
+        card_bottom = card_top + self._other_content_h
+        self._poly(x0, card_top, x1, card_bottom, 0, fill="#0e1218", outline="#241e15", width=1.0)
+        for row_pos, (top_off, height, option, index) in enumerate(rows):
+            self._draw_row(
+                card_top + top_off, card_top + top_off + height, option, index,
+                x0=x0, x1=x1, row_index=row_pos,
+            )
+
+    def _draw_affix_columns(self) -> None:
+        ru = self._language == "ru"
+        parts = self._partition_options()
+        scroll = min(self._scroll, self._scroll_max)
+        top = self._columns_top
+        rows_top = self._rows_top
+        view_bottom = rows_top + self._rows_area_h
+        for col_key, x0 in (("prefix", PREFIX_COL_X), ("suffix", SUFFIX_COL_X)):
+            x1 = x0 + AFFIX_COL_W
+            self._poly(x0, top, x1, view_bottom, 0, fill="#0e1218", outline="#241e15", width=1.0)
+            self._poly(x0, top, x1, top + COL_HEAD_H, 0, fill="#121721", outline="")
+            self._line(x0, top + COL_HEAD_H, x1, top + COL_HEAD_H, C_SEP, 1.0)
+            items = parts[col_key]
+            title = ("Префиксы" if col_key == "prefix" else "Суффиксы") if ru else (
+                "Prefixes" if col_key == "prefix" else "Suffixes"
+            )
+            matched_count = sum(1 for _i, o in items if o.matched)
+            self._draw_centered_title(x0, x1, top + COL_HEAD_H / 2.0, title, matched_count)
+            self._draw_clear_link(
+                x1, top + COL_HEAD_H / 2.0, col_key,
+                any(bool(o.matched and o.selected) for _i, o in items),
+            )
+
+            head_y = top + COL_HEAD_H
+            metrics = self._row_metrics(AFFIX_COL_W)
+            head_cy = head_y + COL_TABLE_HEAD_H / 2.0
+            self._text(x0 + metrics["text_x"], head_cy, "Модификатор" if ru else "Modifier",
+                       FONT_FAMILY, 10, "#8d8374", anchor="w", weight="semibold")
+            self._text(x0 + metrics["min_cx"], head_cy, "от" if ru else "from",
+                       FONT_FAMILY, 10, "#8d8374", anchor="center", weight="semibold")
+            self._text(x0 + metrics["max_cx"], head_cy, "до" if ru else "to",
+                       FONT_FAMILY, 10, "#8d8374", anchor="center", weight="semibold")
+            self._text(x0 + metrics["frac_cx"], head_cy, "Раск." if ru else "Fract.",
+                       FONT_FAMILY, 10, "#8d8374", anchor="center", weight="semibold")
+            self._line(x0 + 1.0, head_y + COL_TABLE_HEAD_H - 1.0, x1 - 1.0, head_y + COL_TABLE_HEAD_H - 1.0, C_SEP, 1.0)
+
+            rows, _total = self._rows_for_items(items)
+            for row_pos, (top_off, height, option, index) in enumerate(rows):
+                y0 = rows_top + top_off - scroll
+                y1 = y0 + height
+                if y1 < rows_top - 0.5:
+                    continue
+                if y0 > rows_top + self._rows_area_h + 0.5:
+                    break
+                if y0 < rows_top - 0.5 or y1 > view_bottom + 0.5:
+                    continue
+                self._draw_row(y0, y1, option, index, x0=x0, x1=x1, row_index=row_pos)
+
+    def _draw_rows(self) -> None:
         if getattr(self, "_is_trial", False):
             self._draw_trial_rows()
             return
-
+        self._draw_other_section()
+        self._draw_affix_columns()
         if not self._options:
             self._text(
-                MODS_COL_W / 2, rows_top + area_h / 2,
+                MODS_COL_W / 2.0, self._rows_top + self._rows_area_h / 2.0,
                 ("Модов не найдено" if self._language == "ru" else "No mods found"),
                 FONT_FAMILY, 13, MUTED_FG, anchor="center",
             )
-            return
-
-        bottom = scroll + area_h + 0.5
-        for index, (top, height, option) in enumerate(self._rows_geometry()):
-            if top + height < scroll:
-                continue
-            if top >= bottom:
-                break
-            y0 = rows_top + top - scroll
-            y1 = y0 + height
-            if y0 < rows_top - 0.5 or y1 > rows_top + area_h + 0.5:
-                continue
-            self._draw_row(y0, y1, option, index)
 
     def _field_positions(self, x1: float) -> dict:
         max_entry_x0 = x1 - FIELD_W
@@ -2779,20 +3004,32 @@ class ModMenuWindow:
             "max_entry_x0": max_entry_x0,
         }
 
-    def _draw_row(self, y0, y1, option: ModOption, index: int) -> None:
-        x0 = 12
-        x1 = MODS_COL_W - 12
+    def _draw_row(
+        self,
+        y0,
+        y1,
+        option: ModOption,
+        index: int,
+        x0: float = SIDE_PAD,
+        x1: float | None = None,
+        row_index: int = 0,
+    ) -> None:
+        if x1 is None:
+            x1 = MODS_COL_W - SIDE_PAD
+        card_w = x1 - x0
         h = y1 - y0
-        if h < 6:
+        if h < 6 or card_w < 80:
             return
+        metrics = self._row_metrics(card_w)
         matched = bool(option.matched)
         selected = bool(option.selected)
         ready = matched and selected
-        if index % 2 == 1:
-            self._poly(x0, y0, x1, y1, 0, fill="#0f1319", outline="", width=0)
-        self._line(x0, y1, x1, y1, "#272219", 1.0)
+        if row_index % 2 == 1:
+            self._poly(x0 + 1.0, y0, x1 - 1.0, y1, 0, fill="#0f1319", outline="", width=0)
+        self._line(x0 + 1.0, y1, x1 - 1.0, y1, "#272219", 1.0)
 
-        text_x = PROP_TEXT_X
+        text_x = x0 + metrics["text_x"]
+        view_w = metrics["text_w"]
         stat_top = y0 + ROW_PY
         option_min_vars = self._min_vars[index] if index < len(self._min_vars) else []
         option_max_vars = self._max_vars[index] if index < len(self._max_vars) else []
@@ -2804,18 +3041,18 @@ class ModMenuWindow:
             stat_clickable = bool(matched and stat.matched)
             _draw_checkbox(
                 self,
-                x0 + 14,
+                x0 + metrics["check_cx"],
                 stat_top + ROW_LINE_HEIGHT / 2.0,
                 stat_checked,
                 stat_clickable,
             )
             full_text = str(stat.text or "—")
             full_w = self._text_width(full_text, 12.5)
-            max_offset = max(0.0, full_w - PROP_VIEW_W)
+            max_offset = max(0.0, full_w - view_w)
             offset = max(0.0, min(max_offset, float(self._hscroll.get(id(stat), 0.0))))
             if max_offset > 0.0:
                 self._hscroll[id(stat)] = offset
-                shown = self._visible_slice(full_text, offset, PROP_VIEW_W, 12.5)
+                shown = self._visible_slice(full_text, offset, view_w, 12.5)
             else:
                 shown = full_text
             self._text(
@@ -2833,20 +3070,27 @@ class ModMenuWindow:
             max_var = option_max_vars[stat_index] if stat_index < len(option_max_vars) else None
             allow_negative = _stat_allows_negative(stat)
             if stat_index < len(option_min_vars):
-                self._make_entry(328, center_y, option_min_vars[stat_index], stat.matched, allow_negative=allow_negative)
+                self._make_entry(
+                    x0 + metrics["min_x"], center_y, option_min_vars[stat_index],
+                    stat.matched, allow_negative=allow_negative,
+                )
             if stat_index < len(option_max_vars):
-                self._make_entry(384, center_y, option_max_vars[stat_index], stat.matched, allow_negative=allow_negative)
+                self._make_entry(
+                    x0 + metrics["max_x"], center_y, option_max_vars[stat_index],
+                    stat.matched, allow_negative=allow_negative,
+                )
             if PROP_RANGE_BARS_ENABLED and stat.matched and stat.value is not None:
                 self._draw_range_bar(stat, min_var, max_var, stat_top)
             if stat_clickable:
+                click_x1 = text_x + view_w
                 if multi_stat:
                     self._region(
-                        x0, stat_top, 324, stat_top + block_h,
+                        x0, stat_top, click_x1, stat_top + block_h,
                         lambda o=option, s=stat: self._toggle_stat(o, s),
                     )
                 else:
                     self._region(
-                        x0, stat_top, 324, stat_top + block_h,
+                        x0, stat_top, click_x1, stat_top + block_h,
                         self._make_toggle(option),
                     )
             stat_top += block_h
@@ -2855,12 +3099,12 @@ class ModMenuWindow:
         if meta:
             self._text(text_x, stat_top, meta, FONT_FAMILY, 10.5, MUTED_FG)
 
-        fx0, fx1 = 438, 478
+        frac_cx = x0 + metrics["frac_cx"]
         fy0, fy1 = first_center_y - 11, first_center_y + 11
         on = bool(getattr(option, "fractured", False)) and matched
-        _draw_checkbox(self, (fx0 + fx1) / 2, first_center_y, on, matched)
+        _draw_checkbox(self, frac_cx, first_center_y, on, matched)
         if matched:
-            self._region(fx0, fy0, fx1, fy1, lambda i=index: self._toggle_fractured(i))
+            self._region(frac_cx - 11, fy0, frac_cx + 11, fy1, lambda i=index: self._toggle_fractured(i))
 
     def _draw_range_bar(self, stat: ModStat, min_var, max_var, stat_top: float) -> None:
         if not PROP_RANGE_BARS_ENABLED:
@@ -3071,7 +3315,7 @@ class ModMenuWindow:
         kind_label = _KIND_LABELS.get(option.kind)
         affix_label = _AFFIX_LABELS.get(option.affix)
         lang = "ru" if self._language == "ru" else "en"
-        if kind_label and option.kind == "desecrated":
+        if kind_label and option.kind in ("desecrated", "implicit"):
             parts.append(kind_label[0] if lang == "ru" else kind_label[1])
         if affix_label:
             parts.append(affix_label[0] if lang == "ru" else affix_label[1])
@@ -3627,7 +3871,7 @@ class ModMenuWindow:
                 self._hscroll[hbar["stat_id"]] = max(0.0, min(float(hbar["max_offset"]), current + amount))
                 self._render()
                 return "break"
-        if lx > MODS_COL_W:
+        if not (self._rows_top - 0.5 <= ly <= self._rows_top + self._rows_area_h + 0.5):
             return "break"
         if self._scroll_max <= 0:
             return "break"

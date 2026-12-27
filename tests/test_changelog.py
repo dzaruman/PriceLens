@@ -94,8 +94,9 @@ def test_project_changelog_is_parseable_and_release_ships_it():
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     entries = load_changelog(ROOT / "CHANGELOG.md")
     assert entries
-    latest = entries[0]
-    assert latest["version"][:1].isdigit()
+    # Раздел Unreleased может быть заполнен до сборки релиза — проверяем последнюю выпущенную версию.
+    latest = next((entry for entry in entries if entry["version"][:1].isdigit()), None)
+    assert latest is not None
     assert latest["date"]
     assert latest["groups"]
     items = [item for group in latest["groups"] for item in group["items"]]

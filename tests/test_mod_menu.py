@@ -1276,10 +1276,22 @@ def test_draw_meta_places_sockets_entry_next_to_base_toggle():
     menu._draw_meta_toggle = lambda label, lx, ly, x, y, w, h, on, cb, ru: toggles.append((label, lx, x, w))
     menu._draw_meta()
 
-    assert [entry for entry in entries] == [(12, menu._level_var), (328, menu._sockets_var)]
-    assert (352, "Гнёзда") in texts
+    positions = menu._meta_positions()
+    assert set(positions) == {"level", "rarity", "corrupted", "base", "sockets", "unidentified"}
+    assert [entry for entry in entries] == [
+        (positions["level"][0], menu._level_var),
+        (positions["sockets"][0], menu._sockets_var),
+    ]
+    assert (positions["sockets"][2], "Гнёзда") in texts
     base_toggle = next(item for item in toggles if item[0] == "База")
-    assert base_toggle[1] < 352 < next(item for item in toggles if item[0] == "Неопознан")[1]
+    unidentified_toggle = next(item for item in toggles if item[0] == "Неопознан")
+    sockets_center = positions["sockets"][2]
+    assert base_toggle[1] < sockets_center < unidentified_toggle[1]
+    ordered = sorted(positions.values())
+    assert ordered[0][0] >= 14.0
+    assert ordered[-1][0] + ordered[-1][1] <= mod_menu.MODS_COL_W - 14.0 + 0.01
+    for (x, width, _cx), (next_x, _next_w, _next_cx) in zip(ordered, ordered[1:]):
+        assert x + width < next_x
 
     # У плиток скрыты уровень предмета, переключатель «База» и фильтр гнёзд.
     menu._is_tablet = True
@@ -1291,6 +1303,7 @@ def test_draw_meta_places_sockets_entry_next_to_base_toggle():
     assert not any("Уровень" == text for _x, text in texts)
     assert entries == []
     assert {label for label, *_rest in toggles} == {"Осквернён", "Неопознан"}
+    assert set(menu._meta_positions()) == {"rarity", "corrupted", "unidentified"}
 
 
 def test_mod_menu_title_includes_category_and_keeps_base_name():
@@ -1366,3 +1379,84 @@ def test_build_mod_options_weapon_attack_speed_uses_local_stat():
     assert item is not None and item.is_weapon is True
     options = build_mod_options(item, ModStats.from_file(cache), "ru")
     assert [option.stat_id for option in options] == ["explicit.stat_210067635"]
+
+
+def test_mod_menu_partitions_options_into_prefix_suffix_and_other_columns():
+    from pricelens import mod_menu
+
+    def option(text, affix="", kind="explicit", matched=True):
+        return mod_menu.ModOption(
+            stats=[mod_menu.ModStat(text=text, matched=matched, selected=matched)],
+            affix=affix,
+            kind=kind,
+        )
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._language = "ru"
+    menu._options = [
+        option("prefix", affix="prefix"),
+        option("suffix", affix="suffix"),
+        option("implicit", kind="implicit"),
+        option("enchant", kind="enchant"),
+        option("fractured prefix", affix="prefix", kind="fractured"),
+        option("unmatched suffix", affix="suffix", matched=False),
+    ]
+    parts = menu._partition_options()
+    assert [i for i, _o in parts["prefix"]] == [0, 4]
+    assert [i for i, _o in parts["suffix"]] == [1, 5]
+    assert [i for i, _o in parts["other"]] == [2, 3]
+
+    _, prefix_h = menu._rows_for_items(parts["prefix"])
+    _, suffix_h = menu._rows_for_items(parts["suffix"])
+    assert menu._layout_height() == max(prefix_h, suffix_h)
+
+
+def test_mod_menu_row_metrics_fit_fields_inside_affix_column():
+    from pricelens import mod_menu
+
+    for width in (mod_menu.AFFIX_COL_W, mod_menu.OTHER_COL_W):
+        metrics = mod_menu.ModMenuWindow._row_metrics(width)
+        assert metrics["text_x"] == 31.0
+        assert metrics["text_w"] > 200.0
+        assert metrics["text_x"] + metrics["text_w"] < metrics["min_x"]
+        assert metrics["min_x"] + mod_menu.FIELD_W < metrics["max_x"]
+        assert metrics["max_x"] + mod_menu.FIELD_W < metrics["frac_cx"]
+        assert metrics["frac_cx"] + mod_menu.ROW_FRACT_W / 2.0 <= width - mod_menu.ROW_PAD_X + 0.01
+
+
+def test_mod_menu_compute_layout_stacks_properties_above_listings():
+    from pricelens import mod_menu
+
+    def option(text, affix="", kind="explicit"):
+        return mod_menu.ModOption(
+            stats=[mod_menu.ModStat(text=text, matched=True, selected=True)],
+            affix=affix,
+            kind=kind,
+        )
+
+    menu = object.__new__(mod_menu.ModMenuWindow)
+    menu._is_trial = False
+    menu._weapon_h = 0.0
+    menu._language = "ru"
+    menu._options = [
+        option("префикс", affix="prefix"),
+        option("суффикс", affix="suffix"),
+        option("неявный", kind="implicit"),
+    ]
+    menu._compute_layout(2000.0)
+    assert menu._other_head_top is not None
+    assert menu._other_content_h > 0
+    assert menu._columns_top == (
+        mod_menu.HEADER_H
+        + mod_menu.META_H
+        + mod_menu.OTHER_TOP_GAP
+        + mod_menu.OTHER_HEAD_H
+        + menu._other_content_h
+        + mod_menu.OTHER_GAP
+    )
+    assert menu._rows_top == menu._columns_top + mod_menu.COL_HEAD_H + mod_menu.COL_TABLE_HEAD_H
+    assert menu._rows_area_h == max(menu._layout_height(), 80.0)
+    assert menu._scroll_max == 0.0
+    assert menu._bottom_top == menu._rows_top + menu._rows_area_h + mod_menu.MODS_FOOTER_H
+    assert menu._h_logical == menu._bottom_top + menu._bottom_h
+    assert menu._listing_rows_visible == mod_menu.STACKED_LISTING_ROWS
