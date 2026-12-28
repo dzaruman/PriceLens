@@ -17,7 +17,14 @@ from pricelens.config import (
 )
 from pricelens.item_text import parse_item_text
 from pricelens.jewel_menu import JewelChoiceWindow
-from pricelens.kalguuran_gems import find_gem, gem_by_item_id
+from pricelens.kalguuran_gems import (
+    GEM_LEVEL,
+    find_gem,
+    gem_by_item_id,
+    gem_display_name,
+    search_kalguuran_gem,
+)
+from pricelens.kalguuran_window import KalguuranWindow
 from pricelens.unique_jewels import (
     jewel_by_item_id,
     jewel_choices_for_item,
@@ -1038,6 +1045,15 @@ def run(config_path: str = "config.json") -> None:
 
     scan_event = threading.Event()
     mod_event = threading.Event()
+    kalguuran_event = threading.Event()
+    kalguuran_request = threading.Event()
+    kalguuran_state = {
+        "window": None,
+        "listing": None,
+        "queue": None,
+        "token": 0,
+        "level": GEM_LEVEL,
+    }
     mod_menu_pending: dict = {"data": None}
     mod_error_pending: dict = {"data": None}
     mod_lock = threading.Lock()
@@ -1334,6 +1350,261 @@ def run(config_path: str = "config.json") -> None:
             pass
         return True
 
+    def close_kalguuran_listing() -> None:
+        kalguuran_state["token"] = int(kalguuran_state.get("token") or 0) + 1
+        listing = kalguuran_state.get("listing")
+        kalguuran_state["listing"] = None
+        kalguuran_state["queue"] = None
+        if listing is not None:
+            try:
+                listing.close()
+            except Exception:
+                pass
+
+    def kalguuran_listing_closed() -> None:
+        kalguuran_state["listing"] = None
+        kalguuran_state["queue"] = None
+
+    def close_kalguuran_window() -> None:
+        win = kalguuran_state.get("window")
+        if win is not None:
+            try:
+                kalguuran_state["level"] = int(win.level)
+            except Exception:
+                pass
+        kalguuran_state["window"] = None
+        close_kalguuran_listing()
+        if win is not None:
+            try:
+                win.close()
+            except Exception:
+                pass
+
+    def kalguuran_window_closed() -> None:
+        win = kalguuran_state.get("window")
+        if win is not None:
+            try:
+                kalguuran_state["level"] = int(win.level)
+            except Exception:
+                pass
+        kalguuran_state["window"] = None
+        close_kalguuran_listing()
+
+    def position_kalguuran_listing(listing=None) -> None:
+        listing = listing or kalguuran_state.get("listing")
+        win = kalguuran_state.get("window")
+        if listing is None or win is None:
+            return
+        try:
+            win.window.update_idletasks()
+            gx = int(win.window.winfo_rootx())
+            gy = int(win.window.winfo_rooty())
+            gw = win.width_px()
+            gh = win.height_px()
+            lw = listing.width_px()
+            lh = listing.height_px()
+            from pricelens.screen import monitor_rect_for_point
+
+            ml, mt, mw, mh = monitor_rect_for_point(gx + gw // 2, gy + min(240, gh // 2))
+            x = gx + gw + 12
+            if x + lw > ml + mw:
+                x = gx - lw - 12
+            if x < ml:
+                x = max(ml, ml + mw - lw)
+            y = max(mt, min(gy + 60, mt + mh - lh))
+            listing.set_geometry(int(x), int(y))
+        except Exception:
+            pass
+
+    def kalguuran_window_moved(_x=None, _y=None) -> None:
+        position_kalguuran_listing()
+
+    def position_kalguuran_window(win) -> None:
+        try:
+            from pricelens.screen import cursor_pos, monitor_rect_for_point
+
+            cursor = cursor_pos()
+            ml, mt, mw, mh = monitor_rect_for_point(cursor[0], cursor[1])
+            w, h = win.width_px(), win.height_px()
+            x = ml + max(0, (mw - w) // 2)
+            y = mt + max(0, (mh - h) // 2)
+            win.show_at(int(x), int(y))
+        except Exception:
+            try:
+                win.show_at(100, 100)
+            except Exception:
+                pass
+
+    def open_kalguuran_window() -> None:
+        existing = kalguuran_state.get("window")
+        if existing is not None:
+            try:
+                if existing.is_open():
+                    existing.focus()
+                    return
+            except Exception:
+                pass
+            kalguuran_state["window"] = None
+        lang = engine.language()
+        try:
+            win = KalguuranWindow(
+                overlay.root,
+                language=lang,
+                level=kalguuran_state.get("level") or GEM_LEVEL,
+                league=cfg.get("league", ""),
+                on_search=start_kalguuran_search,
+                on_close=kalguuran_window_closed,
+                on_move=kalguuran_window_moved,
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть окно калгуурских камней: {exc}", file=sys.stderr)
+            return
+        position_kalguuran_window(win)
+        kalguuran_state["window"] = win
+
+    def start_kalguuran_search(gem, level) -> None:
+        win = kalguuran_state.get("window")
+        if win is None or not win.is_open():
+            return
+        close_kalguuran_listing()
+        lang = engine.language()
+        try:
+            kalguuran_state["level"] = int(level)
+        except (TypeError, ValueError):
+            pass
+        token = int(kalguuran_state.get("token") or 0) + 1
+        kalguuran_state["token"] = token
+        result_queue: queue.Queue = queue.Queue()
+        try:
+            listing = ListingWindow(
+                overlay.root,
+                language=lang,
+                show_level=False,
+                on_close=kalguuran_listing_closed,
+                on_open_search=lambda: open_url(
+                    str(getattr(kalguuran_state.get("listing"), "_search_url", "") or "")
+                ),
+                on_search=None,
+            )
+        except Exception as exc:
+            print(f"Не удалось открыть ценник калгуурского камня: {exc}", file=sys.stderr)
+            return
+        try:
+            listing.update_content(rows=[], searching=True)
+        except Exception:
+            pass
+        kalguuran_state["listing"] = listing
+        kalguuran_state["queue"] = result_queue
+        position_kalguuran_listing(listing)
+        listing.show()
+        try:
+            win.set_status(
+                f"Ищу цену: {gem_display_name(gem, lang)}…"
+                if lang == "ru"
+                else f"Searching price: {gem_display_name(gem, lang)}…",
+                active=True,
+            )
+        except Exception:
+            pass
+
+        def worker() -> None:
+            try:
+                chaos, exalted = engine.price_rates()
+                result = search_kalguuran_gem(
+                    mod_checker,
+                    gem,
+                    level=level,
+                    language=lang,
+                    league=cfg.get("league", ""),
+                    chaos_per_div=chaos,
+                    exalted_per_div=exalted,
+                    on_progress=result_queue.put,
+                )
+            except Exception as exc:
+                print(f"Ошибка поиска калгуурского камня в trade2: {exc}", file=sys.stderr)
+                result = ModPriceResult(error="failed")
+            result_queue.put(result)
+
+        threading.Thread(target=worker, daemon=True, name="pricelens-kalguuran-search").start()
+
+        def error_text(result) -> str:
+            err = str(getattr(result, "error", "") or "")
+            ru = lang == "ru"
+            if err.startswith("rate_limited"):
+                from pricelens.trade_client import format_rate_limit_wait, rate_limit_seconds
+
+                seconds = rate_limit_seconds(err)
+                if seconds > 0:
+                    wait = format_rate_limit_wait(seconds, lang)
+                    return (
+                        f"Лимит запросов trade2 — попробуйте через {wait}"
+                        if ru
+                        else f"Trade2 rate limit — try again in {wait}"
+                    )
+                return (
+                    "Лимит запросов trade2 — попробуйте позже"
+                    if ru
+                    else "Trade2 rate limit — try again later"
+                )
+            if err == "unresolved_item" or int(getattr(result, "total", 0) or 0) <= 0:
+                return "Ничего не найдено" if ru else "No listings found"
+            return "Не удалось проверить цену" if ru else "Price check failed"
+
+        def poll() -> None:
+            if kalguuran_state.get("token") != token or kalguuran_state.get("listing") is not listing:
+                return
+            done = False
+            try:
+                while True:
+                    result = result_queue.get_nowait()
+                    if kalguuran_state.get("token") != token or kalguuran_state.get("listing") is not listing:
+                        return
+                    partial = bool(getattr(result, "partial", False))
+                    rows = list(getattr(result, "listings", []) or [])
+                    status = "" if (rows or partial) else error_text(result)
+                    total = int(getattr(result, "total", 0) or 0)
+                    info = ""
+                    if total > 0:
+                        info = f"Лотов: {total}" if lang == "ru" else f"Listings: {total}"
+                    try:
+                        listing.update_content(
+                            rows=rows,
+                            status=status,
+                            searching=partial,
+                            search_url=str(getattr(result, "search_url", "") or ""),
+                            info_line=info,
+                        )
+                        position_kalguuran_listing(listing)
+                    except Exception:
+                        pass
+                    if not partial:
+                        done = True
+                        if rows:
+                            message = (
+                                f"Найдено предложений: {len(rows)}"
+                                if lang == "ru"
+                                else f"Listings found: {len(rows)}"
+                            )
+                        else:
+                            message = status or ("Ничего не найдено" if lang == "ru" else "No listings found")
+                        try:
+                            win.set_status(message, active=False)
+                        except Exception:
+                            pass
+            except queue.Empty:
+                pass
+            if done:
+                return
+            try:
+                overlay.root.after(100, poll)
+            except Exception:
+                pass
+
+        try:
+            overlay.root.after(100, poll)
+        except Exception:
+            pass
+
     def scan_clipboard_name(cursor, now, quick: bool = False) -> bool:
         """Прочитать название предмета из буфера (Ctrl+C) и найти его в локальном словаре."""
         try:
@@ -1478,8 +1749,10 @@ def run(config_path: str = "config.json") -> None:
         if settings_state.get("window") is not None:
             listener.stop()
             mod_listener.stop()
+            kalguuran_listener.stop()
             scan_event.clear()
             mod_event.clear()
+            kalguuran_event.clear()
             return
         mode = cfg.get("scan_mode", "hotkey")
         if mode != "hotkey":
@@ -1500,6 +1773,20 @@ def run(config_path: str = "config.json") -> None:
                 print(f"Некорректная клавиша прайс-чека модов в настройках: {mod_spec}", file=sys.stderr)
         elif mod_listener.spec == mod_spec:
             print(f"Прайс-чек модов по кнопке: {mod_spec}", file=sys.stderr)
+        kal_spec = normalize_hotkey(str(cfg.get("kalguuran_hotkey") or ""))
+        if not kal_spec:
+            kalguuran_listener.stop()
+            kalguuran_event.clear()
+        else:
+            kal_parsed = parse_hotkey(kal_spec)
+            if not kal_parsed or not kalguuran_listener.start(kal_parsed[0], kal_parsed[1]):
+                if not kal_parsed:
+                    print(
+                        f"Некорректная клавиша окна калгуурских камней в настройках: {kal_spec}",
+                        file=sys.stderr,
+                    )
+            elif kalguuran_listener.spec == kal_spec:
+                print(f"Калгуурские камни по кнопке: {kal_spec}", file=sys.stderr)
 
     def on_hotkey_error(code: int) -> None:
         text = hotkey_error_text(code)
@@ -1524,13 +1811,20 @@ def run(config_path: str = "config.json") -> None:
         hotkey_id=0x504D,
         is_active=game_is_active,
     )
+    kalguuran_listener = HotkeyListener(
+        on_press=kalguuran_event.set,
+        on_error=on_hotkey_error,
+        hotkey_id=0x504E,
+        is_active=game_is_active,
+    )
 
     def set_scan_hotkey(spec: str) -> bool:
         norm = normalize_hotkey(spec)
         if not norm:
             return False
         other = normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F"
-        if norm == other:
+        kal = normalize_hotkey(str(cfg.get("kalguuran_hotkey") or ""))
+        if norm == other or (kal and norm == kal):
             return False
         cfg["scan_hotkey"] = norm
         save_config(config_file, cfg)
@@ -1542,9 +1836,29 @@ def run(config_path: str = "config.json") -> None:
         if not norm:
             return False
         other = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
-        if norm == other:
+        kal = normalize_hotkey(str(cfg.get("kalguuran_hotkey") or ""))
+        if norm == other or (kal and norm == kal):
             return False
         cfg["mod_scan_hotkey"] = norm
+        save_config(config_file, cfg)
+        configure_hotkey()
+        return True
+
+    def set_kalguuran_hotkey(spec: str) -> bool:
+        raw = str(spec or "").strip()
+        if not raw:
+            cfg["kalguuran_hotkey"] = ""
+            save_config(config_file, cfg)
+            configure_hotkey()
+            return True
+        norm = normalize_hotkey(raw)
+        if not norm:
+            return False
+        scan = normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F"
+        mod = normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F"
+        if norm in (scan, mod):
+            return False
+        cfg["kalguuran_hotkey"] = norm
         save_config(config_file, cfg)
         configure_hotkey()
         return True
@@ -1628,6 +1942,7 @@ def run(config_path: str = "config.json") -> None:
             "mode": "hotkey",
             "hotkey": normalize_hotkey(str(cfg.get("scan_hotkey") or "")) or "Ctrl+F",
             "mod_hotkey": normalize_hotkey(str(cfg.get("mod_scan_hotkey") or "")) or "Ctrl+Alt+F",
+            "kalguuran_hotkey": normalize_hotkey(str(cfg.get("kalguuran_hotkey") or "")) or "",
             "league": cfg.get("league", ""),
             "leagues": list(leagues_state.get("leagues") or []),
             "fetched_at": fetched_at,
@@ -1656,8 +1971,10 @@ def run(config_path: str = "config.json") -> None:
             return
         listener.stop()
         mod_listener.stop()
+        kalguuran_listener.stop()
         scan_event.clear()
         mod_event.clear()
+        kalguuran_event.clear()
         request_leagues()
         try:
             win = SettingsWindow(
@@ -1665,6 +1982,7 @@ def run(config_path: str = "config.json") -> None:
                 get_state=settings_state_snapshot,
                 on_hotkey_change=set_scan_hotkey,
                 on_mod_hotkey_change=set_mod_scan_hotkey,
+                on_kalguuran_hotkey_change=set_kalguuran_hotkey,
                 on_game_language_change=set_game_language,
                 on_league_change=set_league,
                 on_refresh_prices=request_price_refresh,
@@ -1974,6 +2292,7 @@ def run(config_path: str = "config.json") -> None:
             if settings_state.get("window") is not None:
                 close_tablet_trade_window()
                 close_mod_menu()
+                close_kalguuran_window()
                 if state["shown"]:
                     overlay.hide()
                 reset_show()
@@ -1982,6 +2301,7 @@ def run(config_path: str = "config.json") -> None:
                 state["attempts"] = 0
                 scan_event.clear()
                 mod_event.clear()
+                kalguuran_event.clear()
                 return
             if mod_menu_state.get("window") is not None:
                 close_tablet_trade_window()
@@ -1993,7 +2313,11 @@ def run(config_path: str = "config.json") -> None:
                 state["attempts"] = 0
                 scan_event.clear()
                 mod_event.clear()
+                kalguuran_event.clear()
                 return
+            if kalguuran_request.is_set():
+                kalguuran_request.clear()
+                open_kalguuran_window()
             mode = cfg.get("scan_mode", "hotkey")
             if state.get("mode") != mode:
                 if state["shown"]:
@@ -2015,6 +2339,7 @@ def run(config_path: str = "config.json") -> None:
                 state["attempts"] = 0
                 scan_event.clear()
                 mod_event.clear()
+                kalguuran_event.clear()
                 return
             cursor = cursor_pos()
             if tablet_trade_state.get("window") is not None:
@@ -2026,6 +2351,10 @@ def run(config_path: str = "config.json") -> None:
             if mode == "hotkey":
                 fast = True
                 hotkey_active = True
+                if kalguuran_event.is_set():
+                    kalguuran_event.clear()
+                    open_kalguuran_window()
+                    return
                 if should_hide_on_move(state["shown"], cursor, state.get("shown_pos"), hide_distance):
                     overlay.hide()
                     reset_show()
@@ -2181,6 +2510,7 @@ def run(config_path: str = "config.json") -> None:
         on_apply_update=request_update if frozen else None,
         on_refresh_prices=request_price_refresh,
         on_open_settings=settings_request.set,
+        on_open_kalguuran=kalguuran_request.set,
         is_updates_enabled=lambda: bool(cfg.get("update_enabled", True)),
     )
     if not tray.start():
@@ -2201,8 +2531,10 @@ def run(config_path: str = "config.json") -> None:
                 pass
         close_tablet_trade_window()
         close_mod_menu()
+        close_kalguuran_window()
         listener.stop()
         mod_listener.stop()
+        kalguuran_listener.stop()
         if updater is not None:
             updater.stop()
         engine.stop()

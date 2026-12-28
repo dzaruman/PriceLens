@@ -33,6 +33,7 @@ class Tray:
         on_apply_update=None,
         on_refresh_prices=None,
         on_open_settings=None,
+        on_open_kalguuran=None,
         is_updates_enabled=None,
     ) -> None:
         self._icon_path = Path(icon_path)
@@ -41,6 +42,7 @@ class Tray:
         self._on_apply_update = on_apply_update
         self._on_refresh_prices = on_refresh_prices
         self._on_open_settings = on_open_settings
+        self._on_open_kalguuran = on_open_kalguuran
         self._is_updates_enabled = is_updates_enabled
         self._icon = None
         self._thread = None
@@ -87,6 +89,10 @@ class Tray:
         if self._on_open_settings is not None:
             self._on_open_settings()
 
+    def _open_kalguuran(self, icon=None, item=None) -> None:
+        if self._on_open_kalguuran is not None:
+            self._on_open_kalguuran()
+
     def _update_text(self, item=None) -> str:
         if self._busy:
             return "Обновление…" if self._update_version else "Проверка обновлений…"
@@ -118,6 +124,8 @@ class Tray:
                     visible=lambda item: bool(self._status_text) and self._updates_enabled(),
                 )
             )
+        if self._on_open_kalguuran is not None:
+            items.append(pystray.MenuItem("Калгуурские камни", self._open_kalguuran))
         if self._on_open_settings is not None:
             items.append(pystray.MenuItem("Настройки…", self._open_settings, default=True))
         if items:

@@ -1,0 +1,829 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Макет · окно «Калгуурские камни»</title>
+<style>
+  :root {
+    --bg-page: #07090d;
+    --bg-panel: #12141c;
+    --bg-dark: #080d12;
+    --bg-row-alt: #0f1319;
+    --gold: #ab8650;
+    --gold-bright: #e8c684;
+    --gold-dim: #54442a;
+    --line: #2a2214;
+    --line-soft: #1d2330;
+    --card-line: #3d3220;
+    --fg: #eef2f7;
+    --name: #f0d39a;
+    --muted: #aaa598;
+    --body: #d7d1c4;
+    --err: #e08a7a;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-page);
+    color: var(--body);
+    font-family: "Segoe UI", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    padding: 26px 32px 48px;
+    min-width: 1180px;
+  }
+
+  .stage-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .stage-head h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--name);
+    letter-spacing: .01em;
+  }
+
+  .stage-head .hint {
+    font-size: 12px;
+    color: #7f786c;
+  }
+
+  .preview-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 20px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .seg {
+    display: inline-flex;
+    gap: 4px;
+  }
+
+  .seg button {
+    height: 28px;
+    min-width: 64px;
+    padding: 0 12px;
+    background: var(--bg-dark);
+    border: 1px solid var(--card-line);
+    color: var(--body);
+    font: 11.5px "Segoe UI", sans-serif;
+    cursor: pointer;
+  }
+
+  .seg button.active {
+    background: #1c170d;
+    border-color: var(--gold-bright);
+    color: var(--gold-bright);
+    font-weight: 700;
+  }
+
+  .stage-grid {
+    display: flex;
+    align-items: flex-start;
+    gap: 36px;
+  }
+
+  /* ── Окно ─────────────────────────────────────────────── */
+  .window {
+    position: relative;
+    width: 620px;
+    height: 760px;
+    flex: none;
+    background: var(--gold);
+    padding: 1.4px;
+    clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px),
+      calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+    filter: drop-shadow(0 26px 70px rgba(0, 0, 0, .62));
+  }
+
+  .window-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: var(--bg-panel);
+    clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px),
+      calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .window-inner::after {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border: 1px solid var(--gold-dim);
+    clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px),
+      calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  .corner {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    border-color: var(--gold-bright);
+    border-style: solid;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .corner.tl { top: 4px; left: 4px; border-width: 2px 0 0 2px; }
+  .corner.tr { top: 4px; right: 4px; border-width: 2px 2px 0 0; }
+  .corner.bl { bottom: 4px; left: 4px; border-width: 0 0 2px 2px; }
+  .corner.br { bottom: 4px; right: 4px; border-width: 0 2px 2px 0; }
+
+  .titlebar {
+    height: 52px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    position: relative;
+    z-index: 2;
+  }
+
+  .titlebar .title {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--name);
+    white-space: nowrap;
+  }
+
+  .titlebar .sub {
+    font-size: 10.5px;
+    font-weight: 400;
+    color: #8d8374;
+    letter-spacing: .02em;
+  }
+
+  .close-btn {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    background: transparent;
+    color: var(--gold-bright);
+    cursor: pointer;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: 8;
+  }
+  .close-btn:hover { color: #fff0c8; }
+
+  /* ── Панель уровня ────────────────────────────────────── */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    position: relative;
+    z-index: 2;
+  }
+
+  .level-block {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .field-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--gold);
+  }
+
+  .stepper {
+    display: inline-flex;
+    align-items: stretch;
+    height: 30px;
+    border: 1px solid var(--card-line);
+    background: var(--bg-dark);
+  }
+
+  .stepper button {
+    width: 28px;
+    border: 0;
+    background: transparent;
+    color: var(--gold-bright);
+    font: 700 15px "Segoe UI", sans-serif;
+    cursor: pointer;
+    padding: 0;
+  }
+  .stepper button:hover { background: #1c170d; color: #fff0c8; }
+  .stepper button:disabled { color: #4f483d; cursor: default; background: transparent; }
+
+  .stepper .value {
+    width: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-left: 1px solid var(--card-line);
+    border-right: 1px solid var(--card-line);
+    color: var(--fg);
+    font: 700 13px "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .toolbar-note {
+    text-align: right;
+    font-size: 10.5px;
+    line-height: 14px;
+    color: #8d8374;
+    max-width: 250px;
+  }
+
+  /* ── Список камней ────────────────────────────────────── */
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 2px 6px 8px 8px;
+    position: relative;
+    z-index: 2;
+    scrollbar-width: thin;
+    scrollbar-color: #4a3c24 var(--bg-dark);
+  }
+
+  .list::-webkit-scrollbar { width: 9px; }
+  .list::-webkit-scrollbar-track { background: var(--bg-dark); }
+  .list::-webkit-scrollbar-thumb { background: #4a3c24; border: 2px solid var(--bg-dark); }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 8px 8px 0;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .07em;
+    color: var(--muted);
+    text-transform: uppercase;
+    position: sticky;
+    top: 0;
+    background: var(--bg-panel);
+    z-index: 1;
+  }
+
+  .section-head:not(:first-child) {
+    margin-top: 4px;
+    border-top: 1px solid var(--line);
+    padding-top: 10px;
+    height: 38px;
+  }
+
+  .diamond {
+    width: 7px;
+    height: 7px;
+    background: var(--gold);
+    transform: rotate(45deg);
+    flex: none;
+  }
+
+  .section-head .count {
+    min-width: 20px;
+    height: 16px;
+    padding: 0 6px;
+    border: 1px solid var(--card-line);
+    background: var(--bg-dark);
+    color: var(--body);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .section-head .spacer { flex: 1; }
+
+  .section-head .sec-note {
+    font-size: 9.5px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    color: #7f786c;
+  }
+
+  .gem-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding: 4px 8px;
+    border-bottom: 1px solid #201b13;
+  }
+
+  .gem-row.alt { background: var(--bg-row-alt); }
+
+  .gem-row:hover { background: #161b24; }
+
+  .gem-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+    color: var(--body);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .gem-row:hover .gem-name { color: var(--fg); }
+
+  .search-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 26px;
+    min-width: 82px;
+    padding: 0 10px;
+    background: var(--bg-dark);
+    border: 1px solid var(--gold);
+    color: var(--fg);
+    font: 11px "Segoe UI", sans-serif;
+    cursor: pointer;
+    clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px),
+      calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+    flex: none;
+  }
+
+  .search-btn:hover { border-color: var(--gold-bright); background: #1c170d; color: #fff0c8; }
+  .search-btn:active { background: #241c0e; }
+  .search-btn svg { flex: none; }
+
+  .gem-row.sent .search-btn {
+    border-color: var(--gold-bright);
+    background: #1c170d;
+    color: var(--gold-bright);
+  }
+
+  /* ── Футер ────────────────────────────────────────────── */
+  .statusbar {
+    height: 38px;
+    padding: 0 16px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex: none;
+    font-size: 10.5px;
+    color: #8d8374;
+    position: relative;
+    z-index: 2;
+  }
+
+  .statusbar .status {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .statusbar .status.active { color: var(--gold-bright); }
+
+  .statusbar .league {
+    flex: none;
+    color: #8d8374;
+  }
+
+  /* ── Пояснения справа ─────────────────────────────────── */
+  .side {
+    width: 430px;
+    padding-top: 2px;
+  }
+
+  .side h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--name);
+  }
+
+  .notes {
+    margin: 0 0 22px;
+    padding: 0;
+    list-style: none;
+  }
+
+  .notes li {
+    position: relative;
+    padding: 0 0 8px 16px;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--body);
+  }
+
+  .notes li::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 6px;
+    width: 6px;
+    height: 6px;
+    background: var(--gold);
+    transform: rotate(45deg);
+  }
+
+  .notes li b { color: var(--fg); font-weight: 600; }
+
+  /* Карточка настройки */
+  .settings-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--card-line);
+    padding: 16px 18px 15px;
+  }
+
+  .settings-card .card-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--gold);
+  }
+
+  .settings-card .card-title span {
+    font-size: 10px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    color: #8d8374;
+  }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 9px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .setting-row .text { min-width: 0; }
+  .setting-row .name { font-size: 12px; color: var(--body); }
+  .setting-row .desc { margin-top: 2px; font-size: 10px; color: #8d8374; }
+
+  .key-box {
+    flex: none;
+    min-width: 92px;
+    height: 32px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-dark);
+    border: 1.5px solid var(--gold);
+    color: var(--fg);
+    font: 700 12px "Palatino Linotype", "Segoe UI", serif;
+  }
+
+  .key-box.unset {
+    border-style: dashed;
+    border-color: #6b5735;
+    color: #b4a98f;
+    font: 600 10.5px "Segoe UI", sans-serif;
+  }
+
+  .key-box.new { border-color: var(--gold-bright); color: var(--gold-bright); }
+
+  .settings-card .hint {
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-size: 10.5px;
+    line-height: 15px;
+    color: #8d8374;
+  }
+
+  .settings-card .hint b { color: var(--body); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stage-head">
+    <h1>Макет · окно «Калгуурские камни»</h1>
+    <span class="hint">PriceLens · Path of Exile 2 · предпросмотр до реализации</span>
+  </div>
+
+  <div class="preview-bar">
+    <span>Предпросмотр языка (в приложении берётся из настройки «Язык игры»):</span>
+    <div class="seg" id="langSeg">
+      <button type="button" data-lang="ru" class="active">Русский</button>
+      <button type="button" data-lang="en">English</button>
+    </div>
+  </div>
+
+  <div class="stage-grid">
+    <div class="window">
+      <span class="corner tl"></span><span class="corner tr"></span>
+      <span class="corner bl"></span><span class="corner br"></span>
+      <div class="window-inner">
+        <div class="titlebar">
+          <div class="title">
+            <span id="tTitle">Калгуурские камни</span>
+            <span class="sub" id="tSub">Рунотворчество · Expedition</span>
+          </div>
+          <button class="close-btn" type="button" title="Закрыть (Esc)">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+              <path d="M1 1L13 13M13 1L1 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="toolbar">
+          <div class="level-block">
+            <span class="field-label" id="tLevelLabel">Уровень камня</span>
+            <div class="stepper">
+              <button type="button" id="lvMinus" aria-label="Уровень ниже">−</button>
+              <div class="value" id="lvValue">20</div>
+              <button type="button" id="lvPlus" aria-label="Уровень выше">+</button>
+            </div>
+          </div>
+          <div class="toolbar-note" id="tLevelNote">Применяется к камням умений.<br>У камней поддержки уровня нет.</div>
+        </div>
+
+        <div class="list" id="list"></div>
+
+        <div class="statusbar">
+          <div class="status" id="status">Выберите камень и нажмите «Найти»</div>
+          <div class="league" id="tLeague">Лига: Conquerors of Wraeclast</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="side">
+      <h2>Как это работает</h2>
+      <ul class="notes">
+        <li><b>Отдельное окно</b> без горячей клавиши по умолчанию. Пока клавиша не назначена, окно открывается из меню в трее.</li>
+        <li><b>Клавиша или кнопка мыши</b> назначается в настройках — новая строка рядом со «Сканировать под курсором» и «Прайс-чек модов». Esc во время записи — отмена.</li>
+        <li><b>Язык названий</b> — из настройки «Язык игры»: русский или английский. Вместе с языком меняется и хост поиска: ru.pathofexile.com или www.pathofexile.com.</li>
+        <li><b>Уровень камня</b> — один на всё окно, от 1 до 20. Он подставляется в фильтр gem_level при поиске. Камни поддержки ищутся без уровня.</li>
+        <li><b>Кнопка «Найти»</b> напротив камня отправляет запрос на trade2 (тип, категория, выбранный уровень) и открывает готовый поиск в браузере.</li>
+      </ul>
+
+      <div class="settings-card">
+        <div class="card-title">Настройки · клавиша или кнопка мыши <span>фрагмент</span></div>
+
+        <div class="setting-row">
+          <div class="text">
+            <div class="name">Сканировать под курсором</div>
+            <div class="desc">Запуск выбранной клавишей/кнопкой</div>
+          </div>
+          <div class="key-box">Ctrl+F</div>
+        </div>
+
+        <div class="setting-row">
+          <div class="text">
+            <div class="name">Прайс-чек модов</div>
+            <div class="desc">Открывает выбор модов и ищет цену по trade2</div>
+          </div>
+          <div class="key-box">Ctrl+Alt+F</div>
+        </div>
+
+        <div class="setting-row">
+          <div class="text">
+            <div class="name">Калгуурские камни</div>
+            <div class="desc">По умолчанию не назначена · открывает список камней</div>
+          </div>
+          <div class="key-box unset new" id="settingsKey">Не назначена</div>
+        </div>
+
+        <div class="hint">
+          Нажмите на поле, чтобы записать клавишу или кнопку мыши.
+          <b>Esc</b> — отмена записи. Пустое значение допустимо: окно останется доступным из трея.
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const SKILLS = [
+    ["Обмен анимой", "Animus Exchange"],
+    ["Осколки анимы", "Animus Splinters"],
+    ["Стылые трупы", "Bitter Dead"],
+    ["Проводящие руны", "Conductive Runes"],
+    ["Взрывная агония", "Detonate Living"],
+    ["Вечный марш", "Eternal March"],
+    ["Взрывное преображение", "Explosive Transmutation"],
+    ["Фрагменты прошлого", "Fragments Of The Past"],
+    ["Кольцо морозного пламени", "Frostflame Nova"],
+    ["Мрачные столпы", "Grim Pillars"],
+    ["Пустая оболочка", "Hollow Shell"],
+    ["Силовые линии", "Leylines"],
+    ["Питание веризием", "Powered by Verisium"],
+    ["Дождь клинков", "Rain of Blades"],
+    ["Отвержение", "Refutation"],
+    ["Реликты Калгуура", "Remnants of Kalguur"],
+    ["Отталкивание", "Repulsion"],
+    ["Рунное отведение", "Runic Reprieve"],
+    ["Падение небес", "Skyfall"],
+    ["Каскад Трискелиона", "Triskelion Cascade"],
+    ["Веризиевые проявления", "Verisium Manifestations"],
+    ["Электрический барьер", "Voltaic Barrier"],
+    ["Барьерные приспешники", "Wardbound Minions"]
+  ];
+
+  const SUPPORTS = [
+    ["Сотрясающие руны", "Concussive Runes"],
+    ["Кулак Калгуура", "Fist Of Kalguur"],
+    ["Исцеляющие руны", "Healing Runes"],
+    ["Рунокованные клинки", "Runeforged Blades"],
+    ["Рунное извлечение", "Runic Extraction"],
+    ["Рунное насыщение", "Runic Infusion"],
+    ["Очищающее пламя", "Scouring Flame"]
+  ];
+
+  const TEXT = {
+    ru: {
+      title: "Калгуурские камни",
+      sub: "Рунотворчество · Expedition",
+      levelLabel: "Уровень камня",
+      levelNote: "Применяется к камням умений.<br>У камней поддержки уровня нет.",
+      skills: "Камни умений",
+      supports: "Камни поддержки",
+      supportsNote: "уровень не применяется",
+      search: "Найти",
+      idle: "Выберите камень и нажмите «Найти»",
+      league: "Лига: Conquerors of Wraeclast",
+      sent: (name, lvl) => `Запрос: ${name} · уровень ${lvl} → ru.pathofexile.com`,
+      sentSupport: (name) => `Запрос: ${name} → ru.pathofexile.com (без уровня)`,
+      keyUnset: "Не назначена"
+    },
+    en: {
+      title: "Kalguuran Gems",
+      sub: "Runecrafting · Expedition",
+      levelLabel: "Gem Level",
+      levelNote: "Applies to skill gems.<br>Support gems have no level.",
+      skills: "Skill Gems",
+      supports: "Support Gems",
+      supportsNote: "level not applied",
+      search: "Search",
+      idle: "Pick a gem and press “Search”",
+      league: "League: Conquerors of Wraeclast",
+      sent: (name, lvl) => `Query: ${name} · level ${lvl} → www.pathofexile.com`,
+      sentSupport: (name) => `Query: ${name} → www.pathofexile.com (no level)`,
+      keyUnset: "Not assigned"
+    }
+  };
+
+  let lang = "ru";
+  let level = 20;
+
+  const $ = (id) => document.getElementById(id);
+
+  const searchIcon = `
+    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <circle cx="5.7" cy="5.7" r="3.9" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M8.7 8.7L12.6 12.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>`;
+
+  function renderList() {
+    const t = TEXT[lang];
+    const list = $("list");
+    list.innerHTML = "";
+
+    const skillsHead = document.createElement("div");
+    skillsHead.className = "section-head";
+    skillsHead.innerHTML = `<span class="diamond"></span>${t.skills}
+      <span class="count">${SKILLS.length}</span><span class="spacer"></span>`;
+    list.appendChild(skillsHead);
+
+    SKILLS.forEach(([ru, en], i) => {
+      const row = document.createElement("div");
+      row.className = "gem-row" + (i % 2 ? " alt" : "");
+      row.innerHTML = `<span class="gem-name">${lang === "en" ? en : ru}</span>`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-btn";
+      btn.title = lang === "en"
+        ? `Open trade2 search: ${en}, level ${level}`
+        : `Открыть поиск на trade2: ${ru}, уровень ${level}`;
+      btn.innerHTML = `${searchIcon}<span>${t.search}</span>`;
+      btn.addEventListener("click", () => markSent(row, t.sent(lang === "en" ? en : ru, level)));
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+
+    const supHead = document.createElement("div");
+    supHead.className = "section-head";
+    supHead.innerHTML = `<span class="diamond"></span>${t.supports}
+      <span class="count">${SUPPORTS.length}</span><span class="spacer"></span>
+      <span class="sec-note">${t.supportsNote}</span>`;
+    list.appendChild(supHead);
+
+    SUPPORTS.forEach(([ru, en], i) => {
+      const row = document.createElement("div");
+      row.className = "gem-row" + (i % 2 ? " alt" : "");
+      row.innerHTML = `<span class="gem-name">${lang === "en" ? en : ru}</span>`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "search-btn";
+      btn.title = lang === "en"
+        ? `Open trade2 search: ${en}`
+        : `Открыть поиск на trade2: ${ru}`;
+      btn.innerHTML = `${searchIcon}<span>${t.search}</span>`;
+      btn.addEventListener("click", () => markSent(row, t.sentSupport(lang === "en" ? en : ru)));
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  }
+
+  function markSent(row, message) {
+    document.querySelectorAll(".gem-row.sent").forEach((r) => r.classList.remove("sent"));
+    row.classList.add("sent");
+    const status = $("status");
+    status.textContent = message;
+    status.classList.add("active");
+    clearTimeout(window.__sentTimer);
+    window.__sentTimer = setTimeout(() => {
+      row.classList.remove("sent");
+      status.classList.remove("active");
+      status.textContent = TEXT[lang].idle;
+    }, 2600);
+  }
+
+  function renderChrome() {
+    const t = TEXT[lang];
+    $("tTitle").textContent = t.title;
+    $("tSub").textContent = t.sub;
+    $("tLevelLabel").textContent = t.levelLabel;
+    $("tLevelNote").innerHTML = t.levelNote;
+    $("tLeague").textContent = t.league;
+    $("settingsKey").textContent = t.keyUnset;
+    $("status").textContent = t.idle;
+    $("status").classList.remove("active");
+    $("lvValue").textContent = String(level);
+    $("lvMinus").disabled = level <= 1;
+    $("lvPlus").disabled = level >= 20;
+    document.querySelectorAll(".gem-row.sent").forEach((r) => r.classList.remove("sent"));
+  }
+
+  function renderAll() {
+    document.documentElement.lang = lang;
+    renderChrome();
+    renderList();
+  }
+
+  $("langSeg").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-lang]");
+    if (!btn) return;
+    lang = btn.dataset.lang;
+    document.querySelectorAll("#langSeg button").forEach((b) =>
+      b.classList.toggle("active", b === btn)
+    );
+    renderAll();
+  });
+
+  $("lvMinus").addEventListener("click", () => {
+    if (level > 1) { level -= 1; renderChrome(); renderList(); }
+  });
+  $("lvPlus").addEventListener("click", () => {
+    if (level < 20) { level += 1; renderChrome(); renderList(); }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      $("status").textContent = TEXT[lang].idle;
+      $("status").classList.remove("active");
+      document.querySelectorAll(".gem-row.sent").forEach((r) => r.classList.remove("sent"));
+    }
+  });
+
+  renderAll();
+</script>
+</body>
+</html>

@@ -28,7 +28,7 @@ from pricelens.overlay import (
 )
 
 PANEL_W = 600
-PANEL_H = 490
+PANEL_H = 544
 BG_KEY = "#010203"
 
 TABS = (
@@ -296,9 +296,9 @@ def render_background(version: str = "", scale: float = 1.0, logo_path=None) -> 
             draw.polygon([(P(x), P(yv)) for x, yv in _diamond_points(300 + dx, y, 1.5)], fill=(150, 124, 76, 255))
 
     divider(78)
-    divider(432)
+    divider(PANEL_H - 58)
 
-    draw.line([(P(159), P(92)), (P(159), P(418))], fill=(50, 42, 27, 255), width=max(1, P(1.0)))
+    draw.line([(P(159), P(92)), (P(159), P(PANEL_H - 72))], fill=(50, 42, 27, 255), width=max(1, P(1.0)))
 
     out_size = (max(1, int(round(w * scale))), max(1, int(round(h * scale))))
     if img.size != out_size:
@@ -313,6 +313,7 @@ class SettingsWindow:
         get_state,
         on_hotkey_change=None,
         on_mod_hotkey_change=None,
+        on_kalguuran_hotkey_change=None,
         on_game_language_change=None,
         on_league_change=None,
         on_refresh_prices=None,
@@ -333,6 +334,7 @@ class SettingsWindow:
         self._get_state = get_state
         self._on_hotkey_change = on_hotkey_change
         self._on_mod_hotkey_change = on_mod_hotkey_change
+        self._on_kalguuran_hotkey_change = on_kalguuran_hotkey_change
         self._on_game_language_change = on_game_language_change
         self._on_league_change = on_league_change
         self._on_refresh_prices = on_refresh_prices
@@ -605,6 +607,7 @@ class SettingsWindow:
             state.get("mode"),
             state.get("hotkey"),
             state.get("mod_hotkey"),
+            state.get("kalguuran_hotkey"),
             state.get("league"),
             state.get("game_language"),
             state.get("fetched_at"),
@@ -806,10 +809,60 @@ class SettingsWindow:
         self._region(mx0, my0, mx1, my1, lambda: self._toggle_recording("mod"))
 
         self._line(x0, 320, x1, 320, C_SEP)
-        self._text(x0, 332, "Автообновление цен", "Segoe UI", 12.5, C_BODY)
+        self._text(x0, 332, "Калгуурские камни", "Segoe UI", 12.5, C_BODY)
+        recording_kal = self._recording and self._recording_target == "kalguuran"
+        if self._message and self._message_target == "kalguuran":
+            kal_hint, kal_hint_color = self._message, C_ERR
+        elif recording_kal:
+            kal_hint, kal_hint_color = "Нажмите клавишу/кнопку · Esc — отмена", C_GOLD_BRIGHT
+        else:
+            kal_hint, kal_hint_color = "Открывает список камней и поиск по trade2", C_MUTED
+        self._text(x0, 352, kal_hint, "Segoe UI", 10, kal_hint_color, width=225)
+        kal_hotkey = display_hotkey(state.get("kalguuran_hotkey") or "")
+        if recording_kal:
+            kx0, kx1 = x1 - 190, x1
+            kal_label = "Нажмите кнопку…"
+            kal_family, kal_size, kal_weight, kal_color = "Segoe UI", 10.5, "bold", C_GOLD_BRIGHT
+            kal_outline = C_GOLD_BRIGHT
+        elif kal_hotkey:
+            key_w = max(132, 30 + len(kal_hotkey) * 9)
+            kx0, kx1 = x1 - key_w, x1
+            kal_label = kal_hotkey
+            kal_family, kal_size, kal_weight, kal_color = "Palatino Linotype", 12.5, "bold", C_TEXT
+            kal_outline = C_GOLD
+        else:
+            kx0, kx1 = x1 - 132, x1
+            kal_label = "Не назначена"
+            kal_family, kal_size, kal_weight, kal_color = "Segoe UI", 10.5, "normal", C_MUTED
+            kal_outline = C_CARD_LINE
+        ky0, ky1 = 326, 360
+        self._poly(
+            kx0,
+            ky0,
+            kx1,
+            ky1,
+            4,
+            fill=C_DARK,
+            outline=kal_outline,
+            width=1.5 if (recording_kal or kal_hotkey) else 1.0,
+        )
+        self._text(
+            (kx0 + kx1) / 2.0,
+            (ky0 + ky1) / 2.0,
+            kal_label,
+            kal_family,
+            kal_size,
+            kal_color,
+            anchor="center",
+            weight=kal_weight,
+        )
+        self._region(kx0, ky0, kx1, ky1, lambda: self._toggle_recording("kalguuran"))
+
+        self._line(x0, 374, x1, 374, C_SEP)
+        self._text(x0, 386, "Автообновление цен", "Segoe UI", 12.5, C_BODY)
         self._text(
             x0,
-            352,
+            406,
             "Как часто обновлять цены с poe.ninja",
             "Segoe UI",
             10,
@@ -829,9 +882,9 @@ class SettingsWindow:
             active = value == current_interval
             self._poly(
                 ix0,
-                366,
+                420,
                 bx1,
-                394,
+                448,
                 3,
                 fill="#1c170d" if active else C_DARK,
                 outline=C_GOLD_BRIGHT if active else C_CARD_LINE,
@@ -839,7 +892,7 @@ class SettingsWindow:
             )
             self._text(
                 (ix0 + bx1) / 2.0,
-                380,
+                434,
                 label,
                 "Segoe UI",
                 10,
@@ -847,7 +900,7 @@ class SettingsWindow:
                 anchor="center",
                 weight="bold" if active else "normal",
             )
-            self._region(ix0, 366, bx1, 394, lambda v=value: self._set_refresh_interval(v))
+            self._region(ix0, 420, bx1, 448, lambda v=value: self._set_refresh_interval(v))
             ix0 = bx1 + 4
 
     def _set_refresh_interval(self, minutes: int) -> None:
@@ -973,7 +1026,11 @@ class SettingsWindow:
             except Exception:
                 pass
             self._mouse_job = None
-        callback = self._on_mod_hotkey_change if target == "mod" else self._on_hotkey_change
+        callbacks = {
+            "mod": self._on_mod_hotkey_change,
+            "kalguuran": self._on_kalguuran_hotkey_change,
+        }
+        callback = callbacks.get(target, self._on_hotkey_change)
         if spec and callback is not None:
             try:
                 result = callback(spec)
@@ -1379,7 +1436,7 @@ class SettingsWindow:
         self._line(x0, 242, x1, 242, C_SEP)
         self._text(x0, 250, "ИСТОРИЯ ИЗМЕНЕНИЙ", "Segoe UI", 9.5, C_GOLD, weight="bold")
         self._text(x1, 251, "прокрутка — колесо мыши", "Segoe UI", 9, C_MUTED, anchor="ne")
-        self._draw_changes(x0, 266, x1 - x0, 156, self._changelog())
+        self._draw_changes(x0, 266, x1 - x0, PANEL_H - 58 - 266, self._changelog())
 
     def _open_url(self, url: str) -> None:
         if self._on_open_url is not None:

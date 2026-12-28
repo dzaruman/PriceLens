@@ -141,3 +141,26 @@ def test_update_items_hidden_when_updates_disabled(tmp_path):
     items = [item for item in tray._make_menu().items if item is not pystray.Menu.SEPARATOR]
     assert not items[0].visible
     assert "Проверить обновления" != items[0].text
+
+
+def test_kalguuran_menu_item_opens_window(tmp_path):
+    calls = []
+    tray = Tray(
+        tmp_path / "missing.png",
+        lambda: None,
+        on_open_settings=lambda: calls.append("settings"),
+        on_open_kalguuran=lambda: calls.append("kalguuran"),
+    )
+    items = [item for item in tray._make_menu().items if item.text]
+    kalguuran = [item for item in items if item.text == "Калгуурские камни"]
+    assert len(kalguuran) == 1
+    kalguuran[0](None)
+    assert calls == ["kalguuran"]
+    tray._open_kalguuran()
+    assert calls == ["kalguuran", "kalguuran"]
+
+
+def test_kalguuran_menu_item_hidden_without_callback(tmp_path):
+    tray = Tray(tmp_path / "missing.png", lambda: None)
+    texts = [item.text for item in tray._make_menu().items if item.text]
+    assert "Калгуурские камни" not in texts

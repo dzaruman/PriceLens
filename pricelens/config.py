@@ -29,6 +29,7 @@ DEFAULTS = {
     "scan_mode": "hotkey",
     "scan_hotkey": "Ctrl+F",
     "mod_scan_hotkey": "Ctrl+Alt+F",
+    "kalguuran_hotkey": "",
     "trade_cache_minutes": 10,
     "debug": False,
     "update_enabled": True,

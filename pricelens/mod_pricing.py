@@ -531,6 +531,8 @@ class ModPriceChecker:
         selected_filters=None,
         meta=None,
         on_progress=None,
+        fetch_limit: int = 20,
+        summary_limit: int = 15,
     ) -> ModPriceResult:
         item = parse_item_text(item_text)
         if item is None:
@@ -652,7 +654,9 @@ class ModPriceChecker:
                     for key_index in sorted(chunks):
                         combined.extend(chunks[key_index])
                     partial = replace(base, item=None)
-                    partial.listings = summarize_listings(combined, language=lang, mod_stats=self.mod_stats)
+                    partial.listings = summarize_listings(
+                        combined, limit=summary_limit, language=lang, mod_stats=self.mod_stats
+                    )
                     estimate_partial = estimate_from_listings(combined, chaos_per_div, exalted_per_div)
                     if estimate_partial:
                         partial.price_div = estimate_partial["median_div"]
@@ -660,11 +664,17 @@ class ModPriceChecker:
                     emit_progress(partial)
 
                 try:
-                    listings = client.fetch(ids[:20], search_id, concurrent=True, on_chunk=on_chunk)
+                    limit = max(1, int(fetch_limit or 20))
+                except (TypeError, ValueError):
+                    limit = 20
+                try:
+                    listings = client.fetch(ids[:limit], search_id, concurrent=True, on_chunk=on_chunk)
                 except TypeError:
-                    listings = client.fetch(ids[:20], search_id)
+                    listings = client.fetch(ids[:limit], search_id)
                 estimate = estimate_from_listings(listings, chaos_per_div, exalted_per_div)
-                rows = summarize_listings(listings, language=lang, mod_stats=self.mod_stats)
+                rows = summarize_listings(
+                    listings, limit=summary_limit, language=lang, mod_stats=self.mod_stats
+                )
                 if rows:
                     result.listings = rows
                     if estimate:

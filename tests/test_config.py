@@ -49,6 +49,7 @@ def test_defaults_include_scan_settings():
     assert DEFAULTS["scan_mode"] == "hotkey"
     assert DEFAULTS["scan_hotkey"] == "Ctrl+F"
     assert DEFAULTS["mod_scan_hotkey"] == "Ctrl+Alt+F"
+    assert DEFAULTS["kalguuran_hotkey"] == ""
     assert DEFAULTS["trade_cache_minutes"] == 10
     assert "trade_poesessid" not in DEFAULTS
 

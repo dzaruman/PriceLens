@@ -714,6 +714,7 @@ class ListingWindow:
         on_open_search=None,
         on_search=None,
         is_tablet: bool = False,
+        show_level: bool | None = None,
     ) -> None:
         import tkinter as tk
 
@@ -721,6 +722,7 @@ class ListingWindow:
         self._parent = parent
         self._language = _lang_code(language)
         self._is_tablet = bool(is_tablet)
+        self._show_level = (not self._is_tablet) if show_level is None else bool(show_level)
         self._on_close = on_close
         self._on_move = on_move
         self._on_open_search = on_open_search
@@ -982,13 +984,13 @@ class ListingWindow:
             self._button_rect = (bx0, by0, bx1, by1)
 
     def _columns(self) -> tuple:
-        """Колонки списка лотов: у плиток уровень предмета не показывается."""
-        if self._is_tablet:
+        """Колонки списка лотов: у плиток и камней уровень предмета не показывается."""
+        if not self._show_level:
             return LISTING_COLUMNS_WITHOUT_ILVL
         return LISTING_COLUMNS
 
     def _column_headers(self) -> list[str]:
-        if self._is_tablet:
+        if not self._show_level:
             return ["Цена", "Выставлен", "Продавец"] if self._language == "ru" else ["Price", "Listed", "Seller"]
         if self._language == "ru":
             return ["Цена", "Уровень", "Выставлен", "Продавец"]
@@ -1000,7 +1002,7 @@ class ListingWindow:
         level = "—" if ilvl in (None, "") else str(ilvl)
         when = _fit(format_indexed(row.get("indexed"), self._language), 14)
         seller = _fit(row.get("seller") or "—", 21)
-        if self._is_tablet:
+        if not self._show_level:
             return [price, when, seller]
         return [price, level, when, seller]
 

@@ -166,3 +166,78 @@ def test_mod_price_checker_searches_kalguuran_skill_gem_on_trade():
     query = client.searches[0]
     assert query["type"] == "Веризиевые проявления"
     assert query["filters"]["misc_filters"]["filters"]["gem_level"] == {"min": 20, "max": 20}
+
+
+def test_gem_search_text_and_meta_for_level_and_support():
+    from pricelens.kalguuran_gems import (
+        KALGUURAN_SKILL_GEMS,
+        KALGUURAN_SUPPORT_GEMS,
+        gem_search_meta,
+        gem_search_text,
+        normalize_gem_level,
+    )
+
+    skill = KALGUURAN_SKILL_GEMS[0]
+    support = KALGUURAN_SUPPORT_GEMS[0]
+    assert "Камни умений" in gem_search_text(skill, "ru")
+    assert skill.name_ru in gem_search_text(skill, "ru")
+    assert "Skill Gems" in gem_search_text(skill, "en")
+    assert skill.name_en in gem_search_text(skill, "en")
+    assert "Камни поддержки" in gem_search_text(support, "ru")
+    assert gem_search_meta(skill, 15)["gem_level"] == 15
+    assert "gem_level" not in gem_search_meta(support, 15)
+    assert normalize_gem_level(0) == 1
+    assert normalize_gem_level(99) == 20
+    assert normalize_gem_level("abc") == 20
+
+
+def test_search_kalguuran_gem_requests_and_returns_ten_listings():
+    from pricelens.kalguuran_gems import KALGUURAN_SKILL_GEMS, search_kalguuran_gem
+
+    gem = KALGUURAN_SKILL_GEMS[3]  # Conductive Runes
+    listings = [
+        {"listing": {"price": {"amount": 10 + i, "currency": "exalted"}}}
+        for i in range(12)
+    ]
+    ids = [f"id-{i}" for i in range(15)]
+    client = FakeClient([{"id": "q1", "total": 15, "result": ids}], listings=listings)
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BaseTypes(), client=client)
+    result = search_kalguuran_gem(
+        checker,
+        gem,
+        level=15,
+        language="ru",
+        league="Standard",
+        chaos_per_div=20,
+        exalted_per_div=300,
+    )
+    assert result.error == ""
+    query = client.searches[0]
+    assert query["type"] == gem.name_ru
+    assert query["filters"]["misc_filters"]["filters"]["gem_level"] == {"min": 15, "max": 15}
+    assert client.fetches[0][0] == ids[:10]
+    assert len(result.listings) == 10
+
+
+def test_search_kalguuran_support_gem_ignores_selected_level():
+    from pricelens.kalguuran_gems import KALGUURAN_SUPPORT_GEMS, search_kalguuran_gem
+
+    gem = KALGUURAN_SUPPORT_GEMS[0]
+    client = FakeClient([{"id": "q1", "total": 1, "result": ["a"]}], listings=LISTINGS[:1])
+    checker = ModPriceChecker(mod_stats=MOD_STATS, base_types=BaseTypes(), client=client)
+    result = search_kalguuran_gem(checker, gem, level=15, language="ru", league="Standard")
+    assert result.error == ""
+    query = client.searches[0]
+    assert query["type"] == gem.name_ru
+    assert "misc_filters" not in query["filters"]
+
+
+def test_kalguuran_window_has_ru_and_en_titles():
+    from pricelens.kalguuran_window import KalguuranWindow, _TEXT
+
+    assert KalguuranWindow.WIDTH == 620
+    assert KalguuranWindow.HEIGHT == 760
+    assert _TEXT["ru"]["title"] == "Калгуурские камни"
+    assert _TEXT["en"]["title"] == "Kalguuran Gems"
+    assert _TEXT["ru"]["search"] == "Найти"
+    assert _TEXT["en"]["search"] == "Search"
